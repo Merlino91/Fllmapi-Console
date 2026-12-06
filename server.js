@@ -404,7 +404,7 @@ const server = http.createServer((req, res) => {
         const updated = {
           waitAndRetryRpm: Boolean(parsed.waitAndRetryRpm ?? current.waitAndRetryRpm),
           maxWaitSeconds: Math.min(Math.max(Number(parsed.maxWaitSeconds) || 15, 1), 60),
-          jitterMs: Math.min(Math.max(Number(parsed.jitterMs) || 250, 0), 2000),
+          jitterMs: Math.min(Math.max(parsed.jitterMs !== '' && parsed.jitterMs != null && Number.isFinite(Number(parsed.jitterMs)) ? Number(parsed.jitterMs) : (current.jitterMs ?? 250), 0), 2000),
           rotateOnlyOnDailyQuota: Boolean(parsed.rotateOnlyOnDailyQuota ?? current.rotateOnlyOnDailyQuota),
           preFlightTpmCheck: Boolean(parsed.preFlightTpmCheck ?? current.preFlightTpmCheck),
           strictSingleProvider: Boolean(parsed.strictSingleProvider ?? current.strictSingleProvider),

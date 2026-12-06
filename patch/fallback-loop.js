@@ -37,6 +37,68 @@ function getModelTpmLimit(modelDbId) {
     return null;
   }
 }
+const MINUTE_RATE_LIMIT_RE = /\b(?:per[\s-]?min(?:ute)?|per[\s-]?sec(?:ond)?|rpm|tpm|requests?\s+per\s+min|tokens?\s+per\s+min)\b/i;
+const RPD_TPD_QUOTA_RE = /\b(?:rpd|tpd)\b/i;
+const ACCOUNT_LONG_QUOTA_RE = /(?:monthly\s+(?:quota|limit|cap|budget|allowance)|plan\s+(?:usage\s+)?limit\s+(?:is\s+)?reached|credit\s+balance\s+(?:is\s+)?(?:empty|zero|too\s+low|exhausted)|out\s+of\s+credits?|check\s+your\s+plan\s+and\s+billing|billing\s+(?:hard\s+)?limit|spending\s+limit|free\s+tier\s+(?:quota|limit)\s+(?:exhausted|reached)|monthly\s+free\s+credits?|quota\s+exceeded\s+for\s+(?:this|the)\s+month)/i;
+const EXTENDED_WAIT_RE = /(?:please\s+wait|wait\s+(?:at\s+least\s+)?|resets?\s+(?:in|after)|available\s+again\s+in|come\s+back\s+in)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?)\b/i;
+const JSON_RETRY_AFTER_RE = /["']?retry[_-]?after(?:_seconds)?["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i;
+const ISO_RESET_TS_RE = /\b(20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\b/;
+function isAccountOrDailyQuotaExhausted(err) {
+  if (isDailyQuotaExhaustedError(err)) return true;
+  if (isPaymentRequiredError(err) || isAccountSuspendedError(err)) return true;
+  if (typeof err?.retryAfterMs === "number" && Number.isFinite(err.retryAfterMs) && err.retryAfterMs >= 6e5) {
+    return true;
+  }
+  const msg = String(err?.message ?? "");
+  if (ACCOUNT_LONG_QUOTA_RE.test(msg)) return true;
+  if (MINUTE_RATE_LIMIT_RE.test(msg)) return false;
+  return RPD_TPD_QUOTA_RE.test(msg) && /(?:limit|quota|exhaust|reach|exceed)/i.test(msg);
+}
+function parseExtendedUnitMs(amount, unit) {
+  const n = Number(amount);
+  if (!Number.isFinite(n) || n < 0) return void 0;
+  const u = unit.toLowerCase();
+  if (u.startsWith("ms") || u.startsWith("milli")) return Math.round(n);
+  if (u.startsWith("m")) return Math.round(n * 6e4);
+  return Math.round(n * 1e3);
+}
+function extractWaitDelayMs(err, inPlaceWaits, maxWaitMs) {
+  if (typeof err?.retryAfterMs === "number" && Number.isFinite(err.retryAfterMs) && err.retryAfterMs >= 0) {
+    return { ms: err.retryAfterMs, explicit: true };
+  }
+  const msg = String(err?.message ?? "");
+  const ext = EXTENDED_WAIT_RE.exec(msg);
+  if (ext) {
+    const ms = parseExtendedUnitMs(ext[1], ext[2]);
+    if (ms !== void 0) return { ms, explicit: true };
+  }
+  const jsonRetry = JSON_RETRY_AFTER_RE.exec(msg);
+  if (jsonRetry) {
+    const secs = Number(jsonRetry[1]);
+    if (Number.isFinite(secs) && secs >= 0) return { ms: Math.round(secs * 1e3), explicit: true };
+  }
+  const isoMatch = ISO_RESET_TS_RE.exec(msg);
+  if (isoMatch) {
+    const when = Date.parse(isoMatch[1]);
+    if (Number.isFinite(when) && when > Date.now()) {
+      return { ms: when - Date.now(), explicit: true };
+    }
+  }
+  const baseStep = Math.min(5e3, Math.max(1e3, maxWaitMs));
+  return { ms: baseStep * (inPlaceWaits + 1), explicit: false };
+}
+async function sleepInterruptible(ms, isAborted) {
+  const start = Date.now();
+  const target = start + Math.max(0, ms);
+  while (Date.now() < target) {
+    if (isAborted?.()) {
+      return { sleptMs: Date.now() - start, aborted: true };
+    }
+    const slice = Math.min(250, target - Date.now());
+    if (slice > 0) await new Promise((r) => setTimeout(r, slice));
+  }
+  return { sleptMs: Date.now() - start, aborted: Boolean(isAborted?.()) };
+}
 import { nextMonthResetAt } from "../services/key-budget.js";
 import { benchCloudflareAccount } from "../services/cloudflare-daily-quota.js";
 import {
@@ -790,6 +852,7 @@ async function runFallbackLoopAttempts(hooks, trace) {
   const baseBudgetMs = hooks.timeBudgetMs ?? getFallbackTimeBudgetMs();
   const attemptSilentMs = hooks.streaming && hooks.abortInFlight ? Math.max(0, hooks.attemptSilentMs ?? getAttemptSilentMs()) : 0;
   const startedAt = Date.now();
+  let authorizedWaitMs = 0;
   const attempts = hooks.attemptLog ?? [];
   const keyOrdinals = /* @__PURE__ */ new Map();
   const keyOrdinal = (route) => {
@@ -840,7 +903,7 @@ async function runFallbackLoopAttempts(hooks, trace) {
     try {
       route = hooks.route(attempt);
     } catch (routeErr) {
-      if (attempt > 1 && baseBudgetMs > 0 && Date.now() - startedAt >= baseBudgetMs) {
+      if (attempt > 1 && baseBudgetMs > 0 && Date.now() - startedAt - authorizedWaitMs >= baseBudgetMs) {
         onExhausted(
           exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs: baseBudgetMs }),
           { attempts, timedOut: true }
@@ -891,78 +954,27 @@ async function runFallbackLoopAttempts(hooks, trace) {
         }
       }
       const budgetMs = attempt > 1 ? getEndpointTimeBudgetMs(baseBudgetMs, route.platform, route.endpointScope) : baseBudgetMs;
-      if (attempt > 1 && budgetMs > 0 && Date.now() - startedAt >= budgetMs) {
+      if (attempt > 1 && budgetMs > 0 && Date.now() - startedAt - authorizedWaitMs >= budgetMs) {
         onExhausted(
           exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
           { attempts, timedOut: true }
         );
         return;
       }
-      const attemptStartedAt = Date.now();
-      const traceAttempt = (outcome2, err) => {
+      let attemptStartedAt = Date.now();
+      const traceAttempt = (outcome, err) => {
         trace.records.push({
           ordinal: trace.records.length,
           platform: route.platform,
           modelId: route.modelId,
           keyOrdinal: keyOrdinal(route),
           keyLabel: route.keyLabel ?? null,
-          outcome: outcome2,
+          outcome,
           startOffsetMs: attemptStartedAt - startedAt,
           durationMs: Date.now() - attemptStartedAt,
           errorSummary: err != null ? summarizeAttemptError(err?.message) : null
         });
       };
-      const settleSilentCap = () => {
-        silentSettled = true;
-        if (silentTimer) {
-          clearTimeout(silentTimer);
-          silentTimer = void 0;
-        }
-      };
-      const disarmHedge = () => {
-        if (hedgeTimer) {
-          clearTimeout(hedgeTimer);
-          hedgeTimer = void 0;
-        }
-        settleSilentCap();
-      };
-      if (attempt > 1 && budgetMs > 0 && hooks.abortInFlight) {
-        const remaining = budgetMs - (Date.now() - startedAt);
-        if (remaining > 0) {
-          hedgeTimer = setTimeout(() => {
-            hedgeTimer = void 0;
-            settleSilentCap();
-            console.log(`[FallbackLoop] retry time budget (${budgetMs}ms) expired with no first byte on ${route.platform}/${route.modelId} \u2014 aborting stalled upstream`);
-            hooks.abortInFlight?.();
-          }, remaining);
-        }
-      }
-      const upstreamWatch = attemptSilentMs > 0 ? {
-        opened: (patienceMs) => {
-          if (silentSettled || silentTimer) return;
-          if (patienceMs <= 0 || patienceMs > STANDARD_FIRST_BYTE_PATIENCE_MS) {
-            silentSettled = true;
-            return;
-          }
-          const remaining = hedgeTimer ? budgetMs - (Date.now() - startedAt) : Infinity;
-          if (attemptSilentMs >= remaining) {
-            silentSettled = true;
-            return;
-          }
-          silentTimer = setTimeout(() => {
-            silentTimer = void 0;
-            silentSettled = true;
-            if (hedgeTimer) {
-              clearTimeout(hedgeTimer);
-              hedgeTimer = void 0;
-            }
-            silentCapFired = true;
-            console.log(`[FallbackLoop] no upstream bytes from ${route.platform}/${route.modelId} within the ${attemptSilentMs}ms attempt silent window \u2014 aborting stalled upstream and failing over`);
-            hooks.abortInFlight?.();
-          }, attemptSilentMs);
-        },
-        activity: settleSilentCap
-      } : void 0;
       const preFlightCfg = getSmartFallbackConfig();
       if (preFlightCfg.preFlightTpmCheck) {
         const estimatedTokens = Math.max(
@@ -979,136 +991,208 @@ async function runFallbackLoopAttempts(hooks, trace) {
           return;
         }
       }
-      let outcome;
-      try {
-        outcome = await withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })));
-      } catch (err) {
-        if (isClientAbortError(err)) {
-          const elapsedMs = Date.now() - startedAt;
-          console.log(`[FallbackLoop] client disconnected mid-attempt on ${route.platform}/${route.modelId} \u2014 upstream canceled, stopping without benching`);
-          logRequest(
-            route.platform,
-            route.modelId,
-            route.keyId,
-            "canceled",
-            0,
-            0,
-            elapsedMs,
-            `client disconnected after ${(elapsedMs / 1e3).toFixed(1)}s; upstream request canceled`
-          );
-          traceAttempt("client_abort");
-          return;
-        }
-        if (isHedgeAbortError(err) && silentCapFired) {
-          const stallErr = Object.assign(
-            new Error(`upstream stalled: no bytes from ${route.platform}/${route.modelId} within ${attemptSilentMs}ms of the stream opening (attempt silent-window timeout)`),
-            { status: 504 }
-          );
-          hooks.logFailure(route, stallErr, attempt);
-          recordRetryableFailure(route, stallErr, hooks.state);
-          attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: "timeout" });
-          traceAttempt("timeout", stallErr);
-          lastError = stallErr;
-          if (stopIfBreakerTripped()) return;
-          continue;
-        }
-        if (isHedgeAbortError(err)) {
-          const elapsedMs = Date.now() - startedAt;
-          const attemptElapsedMs = Date.now() - attemptStartedAt;
-          const ownedWholeBudget = budgetMs > 0 && attemptElapsedMs >= budgetMs * HEDGE_BENCH_MIN_SILENT_FRACTION;
-          if (ownedWholeBudget) {
-            hooks.logFailure(route, err, attempt);
-            recordRetryableFailure(route, err, hooks.state);
+      const MAX_IN_PLACE_WAITS = 3;
+      let inPlaceWaits = 0;
+      let totalInPlaceWaitMs = 0;
+      let retryInPlace = false;
+      do {
+        retryInPlace = false;
+        attemptStartedAt = Date.now();
+        silentCapFired = false;
+        silentSettled = false;
+        const settleSilentCap = () => {
+          silentSettled = true;
+          if (silentTimer) {
+            clearTimeout(silentTimer);
+            silentTimer = void 0;
           }
-          console.log(`[FallbackLoop] retry time budget expired mid-attempt on ${route.platform}/${route.modelId} after ${(elapsedMs / 1e3).toFixed(1)}s \u2014 rendering timedOut exhaustion ${ownedWholeBudget ? `and benching the route (silent for the whole ${budgetMs}ms budget)` : "without benching"}`);
-          onExhausted(
-            exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
-            { attempts, timedOut: true }
-          );
-          traceAttempt("timeout", err);
-          return;
+        };
+        const disarmHedge = () => {
+          if (hedgeTimer) {
+            clearTimeout(hedgeTimer);
+            hedgeTimer = void 0;
+          }
+          settleSilentCap();
+        };
+        if (attempt > 1 && budgetMs > 0 && hooks.abortInFlight) {
+          const remaining = budgetMs - (Date.now() - startedAt - authorizedWaitMs);
+          if (remaining > 0) {
+            hedgeTimer = setTimeout(() => {
+              hedgeTimer = void 0;
+              settleSilentCap();
+              console.log(`[FallbackLoop] retry time budget (${budgetMs}ms) expired with no first byte on ${route.platform}/${route.modelId} \u2014 aborting stalled upstream`);
+              hooks.abortInFlight?.();
+            }, remaining);
+          }
         }
-        hooks.logFailure(route, err, attempt);
-        if (isKeyAuthError(err)) {
-          recordAuthFailure(route, hooks.state);
-          attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: "auth" });
-          traceAttempt("auth", err);
-          lastError = err;
-          if (stopIfBreakerTripped()) return;
-          continue;
-        }
-        if (isRetryableError(err)) {
-          const smartConfig = getSmartFallbackConfig();
-          const isDailyExhausted = isDailyQuotaExhaustedError(err);
-          const isRateLimit = isRateLimitSignal(err);
-          if (smartConfig.waitAndRetryRpm && isRateLimit && !isDailyExhausted) {
-            const statedWaitMs = err?.retryAfterMs ?? 5e3;
-            const waitMs = statedWaitMs + (smartConfig.jitterMs ?? 250);
-            const maxWaitMs = (smartConfig.maxWaitSeconds || 15) * 1e3;
-            if (waitMs <= maxWaitMs) {
-              console.log(`[SmartFallback] 429 RPM/TPM rilevato su ${route.platform}/${route.modelId} (chiave ${route.keyId}). Pausa in-place di ${(waitMs / 1e3).toFixed(1)}s sulla stessa chiave...`);
-              await new Promise((r) => setTimeout(r, waitMs));
-              if (hooks.clientGone?.()) {
-                traceAttempt("client_abort", err);
-                return;
+        const upstreamWatch = attemptSilentMs > 0 ? {
+          opened: (patienceMs) => {
+            if (silentSettled || silentTimer) return;
+            if (patienceMs <= 0 || patienceMs > STANDARD_FIRST_BYTE_PATIENCE_MS) {
+              silentSettled = true;
+              return;
+            }
+            const remaining = hedgeTimer ? budgetMs - (Date.now() - startedAt - authorizedWaitMs) : Infinity;
+            if (attemptSilentMs >= remaining) {
+              silentSettled = true;
+              return;
+            }
+            silentTimer = setTimeout(() => {
+              silentTimer = void 0;
+              silentSettled = true;
+              if (hedgeTimer) {
+                clearTimeout(hedgeTimer);
+                hedgeTimer = void 0;
               }
-              const errorClass2 = classifyAttemptError(err);
-              attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: errorClass2 });
-              traceAttempt(errorClass2, err);
-              lastError = err;
-              if (stopIfBreakerTripped()) return;
-              continue;
-            } else {
-              console.warn(`[SmartFallback] 429 RPM/TPM su ${route.platform}/${route.modelId}: attesa (${(waitMs / 1e3).toFixed(1)}s) supera maxWaitSeconds (${smartConfig.maxWaitSeconds}s).`);
-              if (smartConfig.rotateOnlyOnDailyQuota) {
-                console.warn(`[SmartFallback] Policy Anti-Burning attiva: rotazione chiavi bloccata su 429 del minuto. Termino la richiesta.`);
+              silentCapFired = true;
+              console.log(`[FallbackLoop] no upstream bytes from ${route.platform}/${route.modelId} within the ${attemptSilentMs}ms attempt silent window \u2014 aborting stalled upstream and failing over`);
+              hooks.abortInFlight?.();
+            }, attemptSilentMs);
+          },
+          activity: settleSilentCap
+        } : void 0;
+        let outcome;
+        try {
+          outcome = await withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })));
+        } catch (err) {
+          disarmHedge();
+          if (isClientAbortError(err)) {
+            const elapsedMs = Date.now() - startedAt;
+            console.log(`[FallbackLoop] client disconnected mid-attempt on ${route.platform}/${route.modelId} \u2014 upstream canceled, stopping without benching`);
+            logRequest(
+              route.platform,
+              route.modelId,
+              route.keyId,
+              "canceled",
+              0,
+              0,
+              elapsedMs,
+              `client disconnected after ${(elapsedMs / 1e3).toFixed(1)}s; upstream request canceled`
+            );
+            traceAttempt("client_abort");
+            return;
+          }
+          if (isHedgeAbortError(err) && silentCapFired) {
+            const stallErr = Object.assign(
+              new Error(`upstream stalled: no bytes from ${route.platform}/${route.modelId} within ${attemptSilentMs}ms of the stream opening (attempt silent-window timeout)`),
+              { status: 504 }
+            );
+            hooks.logFailure(route, stallErr, attempt);
+            recordRetryableFailure(route, stallErr, hooks.state);
+            attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: "timeout" });
+            traceAttempt("timeout", stallErr);
+            lastError = stallErr;
+            if (stopIfBreakerTripped()) return;
+            continue;
+          }
+          if (isHedgeAbortError(err)) {
+            const elapsedMs = Date.now() - startedAt;
+            const attemptElapsedMs = Date.now() - attemptStartedAt;
+            const ownedWholeBudget = budgetMs > 0 && attemptElapsedMs >= budgetMs * HEDGE_BENCH_MIN_SILENT_FRACTION;
+            if (ownedWholeBudget) {
+              hooks.logFailure(route, err, attempt);
+              recordRetryableFailure(route, err, hooks.state);
+            }
+            console.log(`[FallbackLoop] retry time budget expired mid-attempt on ${route.platform}/${route.modelId} after ${(elapsedMs / 1e3).toFixed(1)}s \u2014 rendering timedOut exhaustion ${ownedWholeBudget ? `and benching the route (silent for the whole ${budgetMs}ms budget)` : "without benching"}`);
+            onExhausted(
+              exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
+              { attempts, timedOut: true }
+            );
+            traceAttempt("timeout", err);
+            return;
+          }
+          hooks.logFailure(route, err, attempt);
+          if (isKeyAuthError(err)) {
+            recordAuthFailure(route, hooks.state);
+            attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: "auth" });
+            traceAttempt("auth", err);
+            lastError = err;
+            if (stopIfBreakerTripped()) return;
+            continue;
+          }
+          if (isRetryableError(err)) {
+            const smartConfig = getSmartFallbackConfig();
+            const isQuotaExhausted = isAccountOrDailyQuotaExhausted(err);
+            const isRateLimit = isRateLimitSignal(err);
+            if (smartConfig.waitAndRetryRpm && isRateLimit && !isQuotaExhausted) {
+              const maxWaitMs = (smartConfig.maxWaitSeconds || 15) * 1e3;
+              const maxTotalWaitMs = Math.max(maxWaitMs * 2, 45e3);
+              const jitter = Math.max(0, smartConfig.jitterMs ?? 250);
+              const delayInfo = extractWaitDelayMs(err, inPlaceWaits, maxWaitMs);
+              const waitBaseMs = delayInfo.ms;
+              const sleepMs = waitBaseMs + jitter;
+              if (inPlaceWaits < MAX_IN_PLACE_WAITS && waitBaseMs <= maxWaitMs && totalInPlaceWaitMs + sleepMs <= maxTotalWaitMs) {
+                console.log(
+                  `[SmartFallback] 429 RPM/TPM (#${inPlaceWaits + 1}/${MAX_IN_PLACE_WAITS}, ${delayInfo.explicit ? "esplicito" : "backoff"}) su ${route.platform}/${route.modelId} (chiave ${route.keyId}). Pausa in-place di ${(sleepMs / 1e3).toFixed(2)}s sulla stessa chiave...`
+                );
                 const errorClass2 = classifyAttemptError(err);
                 attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: errorClass2 });
                 traceAttempt(errorClass2, err);
-                const exhaustion = exhaustedRetryError(err, maxRetries, { attempts });
-                onExhausted(exhaustion, { attempts, timedOut: false });
-                return;
+                lastError = err;
+                const sleepRes = await sleepInterruptible(sleepMs, () => hooks.clientGone?.());
+                authorizedWaitMs += sleepRes.sleptMs;
+                totalInPlaceWaitMs += sleepRes.sleptMs;
+                if (sleepRes.aborted || hooks.clientGone?.()) {
+                  console.log(`[SmartFallback] Client disconnesso durante attesa in-place su ${route.platform}/${route.modelId} \u2014 interruzione immediata.`);
+                  traceAttempt("client_abort", err);
+                  return;
+                }
+                inPlaceWaits++;
+                retryInPlace = true;
+                continue;
+              } else {
+                const reason = inPlaceWaits >= MAX_IN_PLACE_WAITS ? `raggiunto limite tentativi in-place (${MAX_IN_PLACE_WAITS})` : waitBaseMs > maxWaitMs ? `attesa (${(waitBaseMs / 1e3).toFixed(1)}s) supera maxWaitSeconds (${smartConfig.maxWaitSeconds}s)` : `attesa cumulativa (${((totalInPlaceWaitMs + sleepMs) / 1e3).toFixed(1)}s) supera cap (${(maxTotalWaitMs / 1e3).toFixed(1)}s)`;
+                console.warn(`[SmartFallback] 429 RPM/TPM su ${route.platform}/${route.modelId}: ${reason}.`);
+                if (smartConfig.rotateOnlyOnDailyQuota) {
+                  console.warn(`[SmartFallback] Policy Anti-Burning attiva: rotazione chiavi bloccata su 429 del minuto. Termino la richiesta.`);
+                  const errorClass2 = classifyAttemptError(err);
+                  attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: errorClass2 });
+                  traceAttempt(errorClass2, err);
+                  const exhaustion = exhaustedRetryError(err, maxRetries, { attempts });
+                  onExhausted(exhaustion, { attempts, timedOut: false });
+                  return;
+                }
               }
             }
+            if (smartConfig.rotateOnlyOnDailyQuota && isRateLimit && !isQuotaExhausted) {
+              console.warn(`[SmartFallback] Rotazione chiavi negata su 429 del minuto per proteggere le quote rimanenti.`);
+              const errorClass2 = classifyAttemptError(err);
+              attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: errorClass2 });
+              traceAttempt(errorClass2, err);
+              const exhaustion = exhaustedRetryError(err, maxRetries, { attempts });
+              onExhausted(exhaustion, { attempts, timedOut: false });
+              return;
+            }
+            const exempt = recordRetryableFailure(route, err, hooks.state);
+            const errStr = err?.message ?? "";
+            if (budgetMs > 0 && typeof errStr === "string" && errStr.includes("in-band provider error") && Date.now() - attemptStartedAt >= budgetMs * HEDGE_BENCH_MIN_SILENT_FRACTION) {
+              setCooldown(route.platform, route.modelId, route.keyId, TRUNCATION_BENCH_MS, "heuristic");
+              console.warn(`[FallbackLoop] ${route.platform}/${route.modelId}: in-band provider error after ${((Date.now() - attemptStartedAt) / 1e3).toFixed(1)}s silent \u2014 benching the route ${Math.round(TRUNCATION_BENCH_MS / 1e3)}s (#1218 Gap 3)`);
+            }
+            const errorClass = classifyAttemptError(err);
+            attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
+            traceAttempt(errorClass, err);
+            lastError = err;
+            if (!exempt && stopIfBreakerTripped()) return;
+            continue;
           }
-          if (smartConfig.rotateOnlyOnDailyQuota && isRateLimit && !isDailyExhausted) {
-            console.warn(`[SmartFallback] Rotazione chiavi negata su 429 del minuto per proteggere le quote rimanenti.`);
-            const errorClass2 = classifyAttemptError(err);
-            attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: errorClass2 });
-            traceAttempt(errorClass2, err);
-            const exhaustion = exhaustedRetryError(err, maxRetries, { attempts });
-            onExhausted(exhaustion, { attempts, timedOut: false });
-            return;
-          }
-          const exempt = recordRetryableFailure(route, err, hooks.state);
-          const errStr = err?.message ?? "";
-          if (budgetMs > 0 && typeof errStr === "string" && errStr.includes("in-band provider error") && Date.now() - attemptStartedAt >= budgetMs * HEDGE_BENCH_MIN_SILENT_FRACTION) {
-            setCooldown(route.platform, route.modelId, route.keyId, TRUNCATION_BENCH_MS, "heuristic");
-            console.warn(`[FallbackLoop] ${route.platform}/${route.modelId}: in-band provider error after ${((Date.now() - attemptStartedAt) / 1e3).toFixed(1)}s silent \u2014 benching the route ${Math.round(TRUNCATION_BENCH_MS / 1e3)}s (#1218 Gap 3)`);
-          }
-          const errorClass = classifyAttemptError(err);
-          attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
-          traceAttempt(errorClass, err);
-          lastError = err;
-          if (!exempt && stopIfBreakerTripped()) return;
-          continue;
+          traceAttempt(classifyAttemptError(err), err);
+          hooks.onFatal(route, err, attempt);
+          return;
         }
-        traceAttempt(classifyAttemptError(err), err);
-        hooks.onFatal(route, err, attempt);
+        if (outcome !== "done" && outcome !== "committed") {
+          const violation = new Error(
+            `fallback-loop dispatch contract violation on ${route.platform}/${route.modelId}: expected 'done' or 'committed', got ${JSON.stringify(outcome)}`
+          );
+          console.error("[FallbackLoop]", violation.message);
+          hooks.logFailure(route, violation, attempt);
+          traceAttempt("error", violation);
+          hooks.onFatal(route, violation, attempt);
+          return;
+        }
+        traceAttempt(outcome === "done" ? "ok" : "committed");
         return;
-      }
-      if (outcome !== "done" && outcome !== "committed") {
-        const violation = new Error(
-          `fallback-loop dispatch contract violation on ${route.platform}/${route.modelId}: expected 'done' or 'committed', got ${JSON.stringify(outcome)}`
-        );
-        console.error("[FallbackLoop]", violation.message);
-        hooks.logFailure(route, violation, attempt);
-        traceAttempt("error", violation);
-        hooks.onFatal(route, violation, attempt);
-        return;
-      }
-      traceAttempt(outcome === "done" ? "ok" : "committed");
-      return;
+      } while (retryInPlace);
     } finally {
       if (hedgeTimer) clearTimeout(hedgeTimer);
       if (silentTimer) clearTimeout(silentTimer);
