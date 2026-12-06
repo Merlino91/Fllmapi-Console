@@ -16,7 +16,7 @@ if (!srcFile) {
 console.log(`[Build] Utilizzo file sorgente: ${srcFile}`);
 let content = fs.readFileSync(srcFile, 'utf8');
 
-// 1. Add fs import and getSmartFallbackConfig helper near top
+// 1. Add fs import, getSmartFallbackConfig and getModelTpmLimit helpers near top
 const helperCode = `
 import fs from 'node:fs';
 
@@ -42,43 +42,80 @@ function getSmartFallbackConfig() {
     strictSingleProvider: true,
   };
 }
+
+const tpmLimitCache = new Map();
+function getModelTpmLimit(modelDbId) {
+  if (modelDbId == null) return null;
+  const now = Date.now();
+  const cached = tpmLimitCache.get(modelDbId);
+  if (cached && (now - cached.at < 5000)) return cached.limit;
+  try {
+    const row = getDb().prepare('SELECT tpm_limit FROM models WHERE id = ?').get(modelDbId);
+    const limit = row?.tpm_limit ?? null;
+    tpmLimitCache.set(modelDbId, { limit, at: now });
+    return limit;
+  } catch {
+    return null;
+  }
+}
 `;
 
 content = helperCode + '\n' + content;
 
+function replaceExact(source, target, replacement, label) {
+  const next = source.replace(target, replacement);
+  if (next === source) {
+    console.error(`[Build Error] Anchor "${label}" non trovato nel sorgente!`);
+    process.exit(1);
+  }
+  return next;
+}
+
 // 2. Inject initialPlatform tracking for strictSingleProvider
-content = content.replace(
+content = replaceExact(
+  content,
   '  let lastError: any = null;',
-  '  let lastError: any = null;\n  let initialPlatform: string | undefined;'
+  '  let lastError: any = null;\n  let initialPlatform: string | undefined;',
+  'initialPlatform'
 );
 
-const routeRegex = /^[ \t]*route = hooks\.route\(attempt\);/m;
-content = content.replace(
-  routeRegex,
-  `      route = hooks.route(attempt);
-    if (attempt === 0) {
+// Inject strictSingleProvider check INSIDE the try { ... } finally { route.release?.(); } block
+// so route.release?.() is always called on early return, and use onExhausted() for annotateBlock().
+const budgetAnchor = /^[ \t]*const budgetMs = attempt > 1/m;
+content = replaceExact(
+  content,
+  budgetAnchor,
+  `    if (attempt === 0) {
       initialPlatform = route.platform;
     } else {
       const smartCfg = getSmartFallbackConfig();
       if (smartCfg.strictSingleProvider && initialPlatform && route.platform !== initialPlatform) {
         console.warn(\`[SmartFallback] Strict Single-Provider: bloccato cambio provider da \${initialPlatform} a \${route.platform}\`);
         const exhaustion = exhaustedRetryError(lastError, maxRetries, { attempts });
-        hooks.onExhausted(exhaustion, { attempts, timedOut: false });
+        onExhausted(exhaustion, { attempts, timedOut: false });
         return;
       }
-    }`
+    }
+
+    const budgetMs = attempt > 1`,
+  'strictSingleProvider'
 );
 
-// 3. Inject Pre-Flight TPM Check right before dispatch
-content = content.replace(
+// 3. Inject Pre-Flight TPM Check right before dispatch (inside try/finally)
+content = replaceExact(
+  content,
   '    let outcome: DispatchOutcome;',
   `    // ── Smart Fallback: Pre-Flight TPM / Context Check ──
     const preFlightCfg = getSmartFallbackConfig();
     if (preFlightCfg.preFlightTpmCheck) {
-      const estimatedTokens = fallbackRoutingTokens(hooks.state, 0, 0);
-      if (route.tpmLimit && route.tpmLimit > 0 && estimatedTokens > route.tpmLimit) {
-        console.warn(\`[SmartFallback] Pre-Flight Check: la richiesta stima circa \${estimatedTokens} token, ma il modello \${route.modelId} ha un limite di \${route.tpmLimit} TPM. Richiesta bloccata prima della chiamata.\`);
-        const preFlightErr = new Error(\`Pre-Flight TPM Check: la richiesta stima circa \${estimatedTokens} token, superando il limite di \${route.tpmLimit} TPM configurato per \${route.modelId}.\`);
+      const estimatedTokens = Math.max(
+        fallbackRoutingTokens(hooks.state, 0, 0),
+        hooks.state.estimatedTotalTokens ?? 0,
+      );
+      const tpmLimit = (route as any).tpmLimit ?? getModelTpmLimit(route.modelDbId);
+      if (tpmLimit && tpmLimit > 0 && estimatedTokens > tpmLimit) {
+        console.warn(\`[SmartFallback] Pre-Flight Check: la richiesta stima circa \${estimatedTokens} token, ma il modello \${route.modelId} ha un limite di \${tpmLimit} TPM. Richiesta bloccata prima della chiamata.\`);
+        const preFlightErr: any = new Error(\`Pre-Flight TPM Check: la richiesta stima circa \${estimatedTokens} token, superando il limite di \${tpmLimit} TPM configurato per \${route.modelId}.\`);
         preFlightErr.status = 413;
         traceAttempt('context_too_large', preFlightErr);
         hooks.onFatal(route, preFlightErr, attempt);
@@ -86,11 +123,13 @@ content = content.replace(
       }
     }
 
-    let outcome: DispatchOutcome;`
+    let outcome: DispatchOutcome;`,
+  'preFlightTpmCheck'
 );
 
 // 4. Inject In-Place Wait & Retry (429 RPM/TPM) and Daily-Only Rotation
-content = content.replace(
+content = replaceExact(
+  content,
   '      if (isRetryableError(err)) {',
   `      if (isRetryableError(err)) {
         const smartConfig = getSmartFallbackConfig();
@@ -106,19 +145,26 @@ content = content.replace(
           if (waitMs <= maxWaitMs) {
             console.log(\`[SmartFallback] 429 RPM/TPM rilevato su \${route.platform}/\${route.modelId} (chiave \${route.keyId}). Pausa in-place di \${(waitMs / 1000).toFixed(1)}s sulla stessa chiave...\`);
             await new Promise(r => setTimeout(r, waitMs));
+            if (hooks.clientGone?.()) {
+              traceAttempt('client_abort', err);
+              return;
+            }
             const errorClass = classifyAttemptError(err);
             attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
             traceAttempt(errorClass, err);
             lastError = err;
+            if (stopIfBreakerTripped()) return;
             // Riprova sulla stessa chiave senza ruotare
             continue;
           } else {
             console.warn(\`[SmartFallback] 429 RPM/TPM su \${route.platform}/\${route.modelId}: attesa (\${(waitMs / 1000).toFixed(1)}s) supera maxWaitSeconds (\${smartConfig.maxWaitSeconds}s).\`);
             if (smartConfig.rotateOnlyOnDailyQuota) {
               console.warn(\`[SmartFallback] Policy Anti-Burning attiva: rotazione chiavi bloccata su 429 del minuto. Termino la richiesta.\`);
+              const errorClass = classifyAttemptError(err);
+              attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
+              traceAttempt(errorClass, err);
               const exhaustion = exhaustedRetryError(err, maxRetries, { attempts });
-              hooks.onExhausted(exhaustion, { attempts, timedOut: false });
-              traceAttempt('rate_limit', err);
+              onExhausted(exhaustion, { attempts, timedOut: false });
               return;
             }
           }
@@ -127,11 +173,14 @@ content = content.replace(
         // 2. Rotazione chiavi SOLO su Quota Giornaliera
         if (smartConfig.rotateOnlyOnDailyQuota && isRateLimit && !isDailyExhausted) {
           console.warn(\`[SmartFallback] Rotazione chiavi negata su 429 del minuto per proteggere le quote rimanenti.\`);
+          const errorClass = classifyAttemptError(err);
+          attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
+          traceAttempt(errorClass, err);
           const exhaustion = exhaustedRetryError(err, maxRetries, { attempts });
-          hooks.onExhausted(exhaustion, { attempts, timedOut: false });
-          traceAttempt('rate_limit', err);
+          onExhausted(exhaustion, { attempts, timedOut: false });
           return;
-        }`
+        }`,
+  'waitAndRetryRpm'
 );
 
 // Transpile with esbuild
