@@ -235,9 +235,36 @@ function queryDatabase() {
 
     let inPlaceRecoveries = 0;
     try {
+      const attemptCols = new Set();
+      try {
+        const colStmt = db.prepare('PRAGMA table_info(request_attempts)');
+        const cols = typeof colStmt.all === 'function' ? colStmt.all() : [];
+        for (const c of cols) attemptCols.add(c.name);
+      } catch {}
+      const hasKeyLabelCol = attemptCols.has('key_label');
+      const hasErrorSummaryCol = attemptCols.has('error_summary');
+      const sameTerminalKeySql = `
+        r.key_id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM request_attempts t
+          WHERE t.request_id = a.request_id
+            AND t.ordinal = (SELECT MAX(t2.ordinal) FROM request_attempts t2 WHERE t2.request_id = a.request_id)
+            AND t.platform = r.platform
+            AND t.model_id = r.model_id
+            AND t.platform = a.platform
+            AND t.model_id = a.model_id
+            AND t.key_ordinal = a.key_ordinal
+        )
+      `;
       const q = db.prepare(`
         SELECT a.id, a.request_id, a.ordinal, a.platform, a.model_id, a.key_ordinal, a.outcome, a.duration_ms,
                r.created_at, r.status as req_status,
+               (SELECT COUNT(*) FROM request_attempts cnt WHERE cnt.request_id = a.request_id) AS total_hops,
+               CASE WHEN ${sameTerminalKeySql} THEN r.key_id ELSE NULL END AS resolved_key_id,
+               CASE
+                 WHEN ${sameTerminalKeySql} THEN ${hasKeyLabelCol ? "COALESCE(NULLIF(a.key_label, ''), NULLIF(k.label, ''))" : "NULLIF(k.label, '')"}
+                 ELSE ${hasKeyLabelCol ? "NULLIF(a.key_label, '')" : 'NULL'}
+               END AS key_label,
+               ${hasErrorSummaryCol ? 'a.error_summary' : 'NULL'} AS error_summary,
                CASE
                  WHEN a.outcome IN ('ok', 'committed') AND EXISTS (
                    SELECT 1 FROM request_attempts prev
@@ -251,6 +278,7 @@ function queryDatabase() {
                END AS recovered_in_place
         FROM request_attempts a
         LEFT JOIN requests r ON a.request_id = r.id
+        LEFT JOIN api_keys k ON k.id = r.key_id
         ORDER BY a.id DESC LIMIT 40
       `);
       recentAttempts = typeof q.all === 'function' ? q.all() : [];

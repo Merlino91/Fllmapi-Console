@@ -321,13 +321,14 @@
             <thead>
               <tr class="text-zinc-500 border-b border-border/40 font-mono">
                 <th class="pb-2">Modello</th>
+                <th class="pb-2">Chiave</th>
                 <th class="pb-2">Esito</th>
                 <th class="pb-2">Latenza</th>
                 <th class="pb-2 text-right">Data/Ora</th>
               </tr>
             </thead>
             <tbody id="attempts-tbody" class="divide-y divide-border/20">
-              <tr><td colspan="4" class="py-4 text-center text-zinc-500 italic">Caricamento registro...</td></tr>
+              <tr><td colspan="5" class="py-4 text-center text-zinc-500 italic">Caricamento registro...</td></tr>
             </tbody>
           </table>
         </div>
@@ -493,6 +494,15 @@
       }
     }
 
+    function escapeHtml(val) {
+      return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     function showToast(msg) {
       const toast = document.getElementById('toast');
       toast.innerHTML = '<span>✅</span> ' + msg;
@@ -557,7 +567,7 @@
         // Render Attempts
         const attTbody = document.getElementById('attempts-tbody');
         if (!data.recentAttempts || data.recentAttempts.length === 0) {
-          attTbody.innerHTML = '<tr><td colspan="4" class="py-4 text-center text-zinc-500 italic">Nessun tentativo recente registrato.</td></tr>';
+          attTbody.innerHTML = '<tr><td colspan="5" class="py-4 text-center text-zinc-500 italic">Nessun tentativo recente registrato.</td></tr>';
         } else {
           attTbody.innerHTML = data.recentAttempts.map(a => {
             const isOk = a.outcome === 'ok' || a.outcome === 'committed';
@@ -570,10 +580,21 @@
             const inPlaceBadge = a.recovered_in_place
               ? `<span class="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">⏱️ Recuperato in-place</span>`
               : '';
+            const hopSuffix = (a.total_hops && a.total_hops > 1)
+              ? ` · hop ${(Number(a.ordinal) || 0) + 1}/${a.total_hops}`
+              : '';
+            const reqMeta = a.request_id != null
+              ? `<div class="text-[10px] text-zinc-500 font-mono">${escapeHtml(a.platform)} · Req #${a.request_id}${hopSuffix}</div>`
+              : `<div class="text-[10px] text-zinc-500 font-mono">${escapeHtml(a.platform)}</div>`;
+            const idPart = a.resolved_key_id != null ? `#${a.resolved_key_id}` : `K${a.key_ordinal ?? '?'}`;
+            const ordPart = a.resolved_key_id != null && a.key_ordinal != null ? ` (K${a.key_ordinal})` : '';
+            const labelPart = a.key_label ? `<div class="text-[10px] text-zinc-400 truncate max-w-[140px]" title="${escapeHtml(a.key_label)}">${escapeHtml(a.key_label)}</div>` : '';
+            const errTitle = a.error_summary ? ` title="${escapeHtml(a.error_summary)}"` : '';
             return `
               <tr class="hover:bg-hover/50 transition font-mono">
-                <td class="py-2.5 text-zinc-300 font-sans">${a.model_id}${inPlaceBadge}</td>
-                <td class="py-2.5"><span class="px-2 py-0.5 rounded text-[10px] border ${badgeClass}">${a.outcome}</span></td>
+                <td class="py-2.5 text-zinc-300 font-sans"><div>${escapeHtml(a.model_id)}${inPlaceBadge}</div>${reqMeta}</td>
+                <td class="py-2.5"><span class="text-zinc-200 font-mono">${idPart}<span class="text-zinc-500">${ordPart}</span></span>${labelPart}</td>
+                <td class="py-2.5"><span class="px-2 py-0.5 rounded text-[10px] border ${badgeClass}"${errTitle}>${escapeHtml(a.outcome)}</span></td>
                 <td class="py-2.5 text-zinc-400">${a.duration_ms}ms</td>
                 <td class="py-2.5 text-right text-zinc-500 text-[11px]">${a.created_at ? new Date(a.created_at).toLocaleTimeString() : '-'}</td>
               </tr>
