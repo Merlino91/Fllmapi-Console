@@ -123,7 +123,7 @@
       <div class="glass-card p-4">
         <div class="text-xs text-zinc-400">Modalità Fallback</div>
         <div class="text-lg font-bold mt-1 text-blue-400" id="stat-mode">Smart Wait</div>
-        <div class="text-[11px] text-zinc-500 mt-0.5">Prompt cache protetta</div>
+        <div class="text-[11px] text-zinc-500 mt-0.5" id="stat-recoveries">Prompt cache protetta · 0 recuperi in-place</div>
       </div>
       <div class="glass-card p-4">
         <div class="text-xs text-zinc-400">Tentativi Tracciati</div>
@@ -179,8 +179,11 @@
             </p>
           </div>
           <input type="range" id="maxWaitSeconds" min="2" max="60" step="1" value="15" 
-            oninput="document.getElementById('maxWaitValue').innerText = this.value + 's'"
+            oninput="updateMaxWaitUi(this.value)"
             class="w-full accent-blue-500 cursor-pointer bg-zinc-700 h-1.5 rounded-lg" />
+          <div id="keepalive-hint" class="hidden text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded px-2.5 py-1.5 leading-snug">
+            💡 Con attese ≥ 25s dietro Cloudflare/proxy su stream attivi, imposta <span class="font-mono font-semibold">STREAM_KEEPALIVE_MS=10000</span> nelle ENV di FreeLLMAPI per evitare timeout 524/idle.
+          </div>
         </div>
 
         <!-- Toggle 2: Rotazione Chiavi Solo su Quota Giornaliera -->
@@ -237,6 +240,40 @@
             <label for="strictSingleProvider" class="switch-label block w-11 h-6 rounded-full bg-zinc-700 cursor-pointer p-1 transition-colors">
               <span class="switch-dot block size-4 rounded-full bg-white transition-transform"></span>
             </label>
+          </div>
+        </div>
+
+        <!-- Tuning Avanzato Wait & Retry -->
+        <div class="md:col-span-2 grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-lg bg-card/60 border border-border/60">
+          <div class="space-y-2">
+            <div class="flex justify-between items-center">
+              <label class="text-xs font-medium text-white">Max Retry In-Place</label>
+              <span id="maxInPlaceWaitsValue" class="text-xs font-mono font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">3x</span>
+            </div>
+            <input type="range" id="maxInPlaceWaits" min="1" max="6" step="1" value="3"
+              oninput="document.getElementById('maxInPlaceWaitsValue').innerText = this.value + 'x'"
+              class="w-full accent-blue-500 cursor-pointer bg-zinc-700 h-1.5 rounded-lg" />
+            <p class="text-[11px] text-zinc-400">Tentativi consecutivi sulla stessa chiave prima di fermarsi o ruotare.</p>
+          </div>
+          <div class="space-y-2">
+            <div class="flex justify-between items-center">
+              <label class="text-xs font-medium text-white">Jitter Casuale (ms)</label>
+              <span id="jitterMsValue" class="text-xs font-mono font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">250ms</span>
+            </div>
+            <input type="range" id="jitterMs" min="0" max="2000" step="50" value="250"
+              oninput="document.getElementById('jitterMsValue').innerText = this.value + 'ms'"
+              class="w-full accent-blue-500 cursor-pointer bg-zinc-700 h-1.5 rounded-lg" />
+            <p class="text-[11px] text-zinc-400">Margine extra dopo il reset dichiarato (evita retry sul filo del millisecondo).</p>
+          </div>
+          <div class="space-y-2">
+            <div class="flex justify-between items-center">
+              <label class="text-xs font-medium text-white">Backoff Base Senza Header</label>
+              <span id="fallbackBackoffValue" class="text-xs font-mono font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">5s</span>
+            </div>
+            <input type="range" id="fallbackBackoffSeconds" min="1" max="30" step="1" value="5"
+              oninput="document.getElementById('fallbackBackoffValue').innerText = this.value + 's'"
+              class="w-full accent-blue-500 cursor-pointer bg-zinc-700 h-1.5 rounded-lg" />
+            <p class="text-[11px] text-zinc-400">Attesa iniziale (×1, ×2, ×3) se il 429 non include header di reset o Retry-After.</p>
           </div>
         </div>
 
@@ -390,14 +427,30 @@
       showLoginView();
     }
 
+    function updateMaxWaitUi(val) {
+      const n = parseInt(val, 10) || 15;
+      document.getElementById('maxWaitValue').innerText = n + 's';
+      const hint = document.getElementById('keepalive-hint');
+      if (hint) hint.classList.toggle('hidden', n < 25);
+    }
+
     async function fetchConfig() {
       try {
         const res = await fetch('/api/config', { headers: authHeaders() });
         if (res.status === 401) return handleLogout();
         const data = await res.json();
         document.getElementById('waitAndRetryRpm').checked = Boolean(data.waitAndRetryRpm);
-        document.getElementById('maxWaitSeconds').value = data.maxWaitSeconds || 15;
-        document.getElementById('maxWaitValue').innerText = (data.maxWaitSeconds || 15) + 's';
+        document.getElementById('maxWaitSeconds').value = data.maxWaitSeconds ?? 15;
+        updateMaxWaitUi(data.maxWaitSeconds ?? 15);
+        const maxWaits = data.maxInPlaceWaits ?? 3;
+        document.getElementById('maxInPlaceWaits').value = maxWaits;
+        document.getElementById('maxInPlaceWaitsValue').innerText = maxWaits + 'x';
+        const jitter = data.jitterMs ?? 250;
+        document.getElementById('jitterMs').value = jitter;
+        document.getElementById('jitterMsValue').innerText = jitter + 'ms';
+        const backoffSec = data.fallbackBackoffSeconds ?? 5;
+        document.getElementById('fallbackBackoffSeconds').value = backoffSec;
+        document.getElementById('fallbackBackoffValue').innerText = backoffSec + 's';
         document.getElementById('rotateOnlyOnDailyQuota').checked = Boolean(data.rotateOnlyOnDailyQuota);
         document.getElementById('preFlightTpmCheck').checked = Boolean(data.preFlightTpmCheck);
         document.getElementById('strictSingleProvider').checked = Boolean(data.strictSingleProvider);
@@ -414,10 +467,12 @@
       const payload = {
         waitAndRetryRpm: document.getElementById('waitAndRetryRpm').checked,
         maxWaitSeconds: parseInt(document.getElementById('maxWaitSeconds').value, 10),
+        maxInPlaceWaits: parseInt(document.getElementById('maxInPlaceWaits').value, 10),
+        jitterMs: parseInt(document.getElementById('jitterMs').value, 10),
+        fallbackBackoffSeconds: parseInt(document.getElementById('fallbackBackoffSeconds').value, 10),
         rotateOnlyOnDailyQuota: document.getElementById('rotateOnlyOnDailyQuota').checked,
         preFlightTpmCheck: document.getElementById('preFlightTpmCheck').checked,
-        strictSingleProvider: document.getElementById('strictSingleProvider').checked,
-        jitterMs: 250
+        strictSingleProvider: document.getElementById('strictSingleProvider').checked
       };
 
       try {
@@ -477,6 +532,9 @@
         cooldownElem.className = 'text-2xl font-bold mt-1 font-mono ' + (cooldownCount > 0 ? 'text-amber-400' : 'text-white');
 
         document.getElementById('stat-logged-attempts').innerText = data.summary?.totalLoggedAttempts ?? 0;
+        const recoveries = data.summary?.inPlaceRecoveries ?? 0;
+        const recEl = document.getElementById('stat-recoveries');
+        if (recEl) recEl.innerText = `Prompt cache protetta · ${recoveries} recuper${recoveries === 1 ? 'o' : 'i'} in-place`;
         document.getElementById('cooldown-count').innerText = `${cooldownCount} attive`;
 
         // Render Cooldowns
@@ -503,10 +561,18 @@
         } else {
           attTbody.innerHTML = data.recentAttempts.map(a => {
             const isOk = a.outcome === 'ok' || a.outcome === 'committed';
-            const badgeClass = isOk ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-rose-500/10 text-rose-400 border-rose-500/20';
+            const isRateLimit = a.outcome === 'rate_limit';
+            const badgeClass = isOk
+              ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+              : isRateLimit
+                ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                : 'bg-rose-500/10 text-rose-400 border-rose-500/20';
+            const inPlaceBadge = a.recovered_in_place
+              ? `<span class="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">⏱️ Recuperato in-place</span>`
+              : '';
             return `
               <tr class="hover:bg-hover/50 transition font-mono">
-                <td class="py-2.5 text-zinc-300 font-sans">${a.model_id}</td>
+                <td class="py-2.5 text-zinc-300 font-sans">${a.model_id}${inPlaceBadge}</td>
                 <td class="py-2.5"><span class="px-2 py-0.5 rounded text-[10px] border ${badgeClass}">${a.outcome}</span></td>
                 <td class="py-2.5 text-zinc-400">${a.duration_ms}ms</td>
                 <td class="py-2.5 text-right text-zinc-500 text-[11px]">${a.created_at ? new Date(a.created_at).toLocaleTimeString() : '-'}</td>

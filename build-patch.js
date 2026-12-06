@@ -19,6 +19,10 @@ let content = fs.readFileSync(srcFile, 'utf8');
 // 1. Add fs import, getSmartFallbackConfig and getModelTpmLimit helpers near top
 const helperCode = `
 import fs from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const retryHintAls = new AsyncLocalStorage();
+const SMART_FETCH_HOOK_KEY = Symbol.for('fllmapi.smartRateLimitFetchHook');
 
 let cachedSmartConfig = null;
 let lastSmartConfigRead = 0;
@@ -26,21 +30,24 @@ function getSmartFallbackConfig() {
   const now = Date.now();
   if (cachedSmartConfig && (now - lastSmartConfigRead < 2000)) return cachedSmartConfig;
   const configPath = process.env.FALLBACK_CONFIG_PATH || '/config/fallback-config.json';
-  try {
-    if (fs.existsSync(configPath)) {
-      cachedSmartConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      lastSmartConfigRead = now;
-      return cachedSmartConfig;
-    }
-  } catch {}
-  return {
+  const defaults = {
     waitAndRetryRpm: true,
     maxWaitSeconds: 15,
     jitterMs: 250,
+    maxInPlaceWaits: 3,
+    fallbackBackoffSeconds: 5,
     rotateOnlyOnDailyQuota: true,
     preFlightTpmCheck: true,
     strictSingleProvider: true,
   };
+  try {
+    if (fs.existsSync(configPath)) {
+      cachedSmartConfig = { ...defaults, ...JSON.parse(fs.readFileSync(configPath, 'utf8')) };
+      lastSmartConfigRead = now;
+      return cachedSmartConfig;
+    }
+  } catch {}
+  return defaults;
 }
 
 const tpmLimitCache = new Map();
@@ -87,30 +94,131 @@ function parseExtendedUnitMs(amount, unit) {
   return Math.round(n * 1000);
 }
 
-function extractWaitDelayMs(err, inPlaceWaits, maxWaitMs) {
+const MAX_HEADER_DELAY_MS = 24 * 60 * 60 * 1000;
+const HEADER_GO_DURATION_PART_RE = /(\\d+(?:\\.\\d+)?)\\s*(ms|h|m|s)/gi;
+
+function parseHeaderResetDelayMs(raw) {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  if (/^\\d+(?:\\.\\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num < 0) return undefined;
+    if (num >= 1e12) return Math.min(Math.max(0, num - Date.now()), MAX_HEADER_DELAY_MS);
+    if (num >= 1e9) return Math.min(Math.max(0, num * 1000 - Date.now()), MAX_HEADER_DELAY_MS);
+    return Math.min(Math.round(num * 1000), MAX_HEADER_DELAY_MS);
+  }
+
+  if (/^(?:\\s*\\d+(?:\\.\\d+)?\\s*(?:ms|h|m|s))+\\s*$/i.test(trimmed)) {
+    let total = 0;
+    let matched = false;
+    HEADER_GO_DURATION_PART_RE.lastIndex = 0;
+    let part;
+    while ((part = HEADER_GO_DURATION_PART_RE.exec(trimmed)) !== null) {
+      matched = true;
+      const val = Number(part[1]);
+      const unit = part[2].toLowerCase();
+      if (unit === 'ms') total += val;
+      else if (unit === 's') total += val * 1000;
+      else if (unit === 'm') total += val * 60_000;
+      else if (unit === 'h') total += val * 3_600_000;
+    }
+    if (matched && Number.isFinite(total) && total >= 0) {
+      return Math.min(Math.round(total), MAX_HEADER_DELAY_MS);
+    }
+  }
+
+  const when = Date.parse(trimmed);
+  if (Number.isFinite(when)) {
+    return Math.min(Math.max(0, when - Date.now()), MAX_HEADER_DELAY_MS);
+  }
+  return undefined;
+}
+
+function captureRateLimitHeaders(res, hintBox) {
+  if (!res || !res.headers || !hintBox || res.status !== 429) return;
+  try {
+    const retryMsRaw = res.headers.get('retry-after-ms');
+    if (retryMsRaw && /^\\d+(?:\\.\\d+)?$/.test(retryMsRaw.trim())) {
+      const ms = Math.round(Number(retryMsRaw.trim()));
+      if (Number.isFinite(ms) && ms >= 0) hintBox.retryAfterMsHeader = Math.min(ms, MAX_HEADER_DELAY_MS);
+    }
+    const reqReset = parseHeaderResetDelayMs(res.headers.get('x-ratelimit-reset-requests'));
+    if (reqReset !== undefined && reqReset > 0) hintBox.requestsResetMs = reqReset;
+
+    const tokReset = parseHeaderResetDelayMs(res.headers.get('x-ratelimit-reset-tokens'));
+    if (tokReset !== undefined && tokReset > 0) hintBox.tokensResetMs = tokReset;
+
+    const genericRaw =
+      res.headers.get('x-ratelimit-reset-after') ||
+      res.headers.get('ratelimit-reset') ||
+      res.headers.get('x-ratelimit-reset') ||
+      res.headers.get('x-retry-after');
+    const genericReset = parseHeaderResetDelayMs(genericRaw);
+    if (genericReset !== undefined && genericReset > 0) hintBox.genericResetMs = genericReset;
+  } catch {}
+}
+
+function ensureRateLimitHeaderHook() {
+  const g = globalThis;
+  if (typeof g.fetch !== 'function' || g.fetch === g[SMART_FETCH_HOOK_KEY]) return;
+  const origFetch = g.fetch;
+  const wrappedFetch = async function smartRateLimitFetch(...args) {
+    const res = await origFetch.apply(this, args);
+    const hintBox = retryHintAls.getStore();
+    if (hintBox && res && res.status === 429) {
+      captureRateLimitHeaders(res, hintBox);
+    }
+    return res;
+  };
+  g[SMART_FETCH_HOOK_KEY] = wrappedFetch;
+  g.fetch = wrappedFetch;
+}
+
+function selectHeaderHintMs(err, hintBox) {
+  if (!hintBox) return undefined;
+  if (hintBox.retryAfterMsHeader !== undefined) return hintBox.retryAfterMsHeader;
+  const msg = String(err?.message ?? '').toLowerCase();
+  if (/\\b(?:token|tokens|tpm)\\b/.test(msg) && hintBox.tokensResetMs !== undefined) {
+    return hintBox.tokensResetMs;
+  }
+  if (/\\b(?:request|requests|rpm)\\b/.test(msg) && hintBox.requestsResetMs !== undefined) {
+    return hintBox.requestsResetMs;
+  }
+  const candidates = [hintBox.requestsResetMs, hintBox.tokensResetMs, hintBox.genericResetMs]
+    .filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  return candidates.length > 0 ? Math.max(...candidates) : undefined;
+}
+
+function extractWaitDelayMs(err, inPlaceWaits, maxWaitMs, backoffBaseMs, hintBox) {
   if (typeof err?.retryAfterMs === 'number' && Number.isFinite(err.retryAfterMs) && err.retryAfterMs >= 0) {
-    return { ms: err.retryAfterMs, explicit: true };
+    return { ms: err.retryAfterMs, explicit: true, source: 'retry-after' };
+  }
+  const headerHintMs = selectHeaderHintMs(err, hintBox);
+  if (headerHintMs !== undefined) {
+    return { ms: headerHintMs, explicit: true, source: 'ratelimit-header' };
   }
   const msg = String(err?.message ?? '');
   const ext = EXTENDED_WAIT_RE.exec(msg);
   if (ext) {
     const ms = parseExtendedUnitMs(ext[1], ext[2]);
-    if (ms !== undefined) return { ms, explicit: true };
+    if (ms !== undefined) return { ms, explicit: true, source: 'body-hint' };
   }
   const jsonRetry = JSON_RETRY_AFTER_RE.exec(msg);
   if (jsonRetry) {
     const secs = Number(jsonRetry[1]);
-    if (Number.isFinite(secs) && secs >= 0) return { ms: Math.round(secs * 1000), explicit: true };
+    if (Number.isFinite(secs) && secs >= 0) return { ms: Math.round(secs * 1000), explicit: true, source: 'body-hint' };
   }
   const isoMatch = ISO_RESET_TS_RE.exec(msg);
   if (isoMatch) {
     const when = Date.parse(isoMatch[1]);
     if (Number.isFinite(when) && when > Date.now()) {
-      return { ms: when - Date.now(), explicit: true };
+      return { ms: when - Date.now(), explicit: true, source: 'iso-reset' };
     }
   }
-  const baseStep = Math.min(5000, Math.max(1000, maxWaitMs));
-  return { ms: baseStep * (inPlaceWaits + 1), explicit: false };
+  const baseStep = Math.min(Math.max(1000, backoffBaseMs || 5000), Math.max(1000, maxWaitMs));
+  return { ms: baseStep * (inPlaceWaits + 1), explicit: false, source: 'backoff' };
 }
 
 async function sleepInterruptible(ms, isAborted) {
@@ -142,7 +250,7 @@ function replaceExact(source, target, replacement, label) {
 content = replaceExact(
   content,
   '  const startedAt = Date.now();',
-  '  const startedAt = Date.now();\n  let authorizedWaitMs = 0;',
+  '  const startedAt = Date.now();\n  let authorizedWaitMs = 0;\n  let keepaliveTipLogged = false;\n  ensureRateLimitHeaderHook();',
   'startedAt'
 );
 
@@ -232,7 +340,6 @@ content = replaceExact(
       }
     }
 
-    const MAX_IN_PLACE_WAITS = 3;
     let inPlaceWaits = 0;
     let totalInPlaceWaitMs = 0;
     let retryInPlace = false;
@@ -241,9 +348,23 @@ content = replaceExact(
       attemptStartedAt = Date.now();
       silentCapFired = false;
       silentSettled = false;
+      const hintBox: {
+        requestsResetMs?: number;
+        tokensResetMs?: number;
+        genericResetMs?: number;
+        retryAfterMsHeader?: number;
+      } = {};
 
     const settleSilentCap = () => {`,
   'preFlightAndInPlaceLoopOpen'
+);
+
+// Wrap dispatch with AsyncLocalStorage to capture rate-limit headers from 429 fetch responses
+content = replaceExact(
+  content,
+  '      outcome = await withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })));',
+  '      outcome = await retryHintAls.run(hintBox, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));',
+  'wrapDispatchWithRetryHintAls'
 );
 
 // Disarm hedge/silent timers immediately upon catching any dispatch error so they never fire during an in-place sleep
@@ -267,20 +388,31 @@ content = replaceExact(
         // 1. In-Place Wait & Retry su 429 al minuto (RPM / TPM) sullo stesso identico route
         if (smartConfig.waitAndRetryRpm && isRateLimit && !isQuotaExhausted) {
           const maxWaitMs = (smartConfig.maxWaitSeconds || 15) * 1000;
-          const maxTotalWaitMs = Math.max(maxWaitMs * 2, 45_000);
+          const maxInPlaceWaits = Math.min(Math.max(Number(smartConfig.maxInPlaceWaits) || 3, 1), 10);
+          const backoffBaseMs = Math.min(Math.max(Number(smartConfig.fallbackBackoffSeconds) || 5, 1), 30) * 1000;
+          const maxTotalWaitMs = Math.min(Math.max(maxWaitMs * maxInPlaceWaits, 45_000), 120_000);
           const jitter = Math.max(0, smartConfig.jitterMs ?? 250);
-          const delayInfo = extractWaitDelayMs(err, inPlaceWaits, maxWaitMs);
+          const delayInfo = extractWaitDelayMs(err, inPlaceWaits, maxWaitMs, backoffBaseMs, hintBox);
           const waitBaseMs = delayInfo.ms;
           const sleepMs = waitBaseMs + jitter;
 
           if (
-            inPlaceWaits < MAX_IN_PLACE_WAITS &&
+            inPlaceWaits < maxInPlaceWaits &&
             waitBaseMs <= maxWaitMs &&
             (totalInPlaceWaitMs + sleepMs) <= maxTotalWaitMs
           ) {
             console.log(
-              \`[SmartFallback] 429 RPM/TPM (#\${inPlaceWaits + 1}/\${MAX_IN_PLACE_WAITS}, \${delayInfo.explicit ? 'esplicito' : 'backoff'}) su \${route.platform}/\${route.modelId} (chiave \${route.keyId}). Pausa in-place di \${(sleepMs / 1000).toFixed(2)}s sulla stessa chiave...\`
+              \`[SmartFallback] 429 RPM/TPM (#\${inPlaceWaits + 1}/\${maxInPlaceWaits}, \${delayInfo.source}) su \${route.platform}/\${route.modelId} (chiave \${route.keyId}). Pausa in-place di \${(sleepMs / 1000).toFixed(2)}s sulla stessa chiave...\`
             );
+            if (
+              !keepaliveTipLogged &&
+              hooks.streaming &&
+              sleepMs >= 20_000 &&
+              (!process.env.STREAM_KEEPALIVE_MS || Number(process.env.STREAM_KEEPALIVE_MS) <= 0)
+            ) {
+              keepaliveTipLogged = true;
+              console.warn('[SmartFallback Tip] Attesa streaming >= 20s senza STREAM_KEEPALIVE_MS attivo: dietro Cloudflare/reverse proxy imposta STREAM_KEEPALIVE_MS=10000 in FreeLLMAPI per prevenire timeout 524/idle.');
+            }
             const errorClass = classifyAttemptError(err);
             attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass });
             traceAttempt(errorClass, err);
@@ -301,8 +433,8 @@ content = replaceExact(
             // Ripete il do/while sullo stesso identico route (stessa chiave, niente routeRequest/cooldown)
             continue;
           } else {
-            const reason = inPlaceWaits >= MAX_IN_PLACE_WAITS
-              ? \`raggiunto limite tentativi in-place (\${MAX_IN_PLACE_WAITS})\`
+            const reason = inPlaceWaits >= maxInPlaceWaits
+              ? \`raggiunto limite tentativi in-place (\${maxInPlaceWaits})\`
               : waitBaseMs > maxWaitMs
                 ? \`attesa (\${(waitBaseMs / 1000).toFixed(1)}s) supera maxWaitSeconds (\${smartConfig.maxWaitSeconds}s)\`
                 : \`attesa cumulativa (\${((totalInPlaceWaitMs + sleepMs) / 1000).toFixed(1)}s) supera cap (\${(maxTotalWaitMs / 1000).toFixed(1)}s)\`;

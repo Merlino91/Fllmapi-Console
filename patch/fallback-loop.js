@@ -1,26 +1,32 @@
 import fs from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+const retryHintAls = new AsyncLocalStorage();
+const SMART_FETCH_HOOK_KEY = /* @__PURE__ */ Symbol.for("fllmapi.smartRateLimitFetchHook");
 let cachedSmartConfig = null;
 let lastSmartConfigRead = 0;
 function getSmartFallbackConfig() {
   const now = Date.now();
   if (cachedSmartConfig && now - lastSmartConfigRead < 2e3) return cachedSmartConfig;
   const configPath = process.env.FALLBACK_CONFIG_PATH || "/config/fallback-config.json";
+  const defaults = {
+    waitAndRetryRpm: true,
+    maxWaitSeconds: 15,
+    jitterMs: 250,
+    maxInPlaceWaits: 3,
+    fallbackBackoffSeconds: 5,
+    rotateOnlyOnDailyQuota: true,
+    preFlightTpmCheck: true,
+    strictSingleProvider: true
+  };
   try {
     if (fs.existsSync(configPath)) {
-      cachedSmartConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      cachedSmartConfig = { ...defaults, ...JSON.parse(fs.readFileSync(configPath, "utf8")) };
       lastSmartConfigRead = now;
       return cachedSmartConfig;
     }
   } catch {
   }
-  return {
-    waitAndRetryRpm: true,
-    maxWaitSeconds: 15,
-    jitterMs: 250,
-    rotateOnlyOnDailyQuota: true,
-    preFlightTpmCheck: true,
-    strictSingleProvider: true
-  };
+  return defaults;
 }
 const tpmLimitCache = /* @__PURE__ */ new Map();
 function getModelTpmLimit(modelDbId) {
@@ -62,30 +68,117 @@ function parseExtendedUnitMs(amount, unit) {
   if (u.startsWith("m")) return Math.round(n * 6e4);
   return Math.round(n * 1e3);
 }
-function extractWaitDelayMs(err, inPlaceWaits, maxWaitMs) {
+const MAX_HEADER_DELAY_MS = 24 * 60 * 60 * 1e3;
+const HEADER_GO_DURATION_PART_RE = /(\d+(?:\.\d+)?)\s*(ms|h|m|s)/gi;
+function parseHeaderResetDelayMs(raw) {
+  if (!raw || typeof raw !== "string") return void 0;
+  const trimmed = raw.trim();
+  if (!trimmed) return void 0;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num < 0) return void 0;
+    if (num >= 1e12) return Math.min(Math.max(0, num - Date.now()), MAX_HEADER_DELAY_MS);
+    if (num >= 1e9) return Math.min(Math.max(0, num * 1e3 - Date.now()), MAX_HEADER_DELAY_MS);
+    return Math.min(Math.round(num * 1e3), MAX_HEADER_DELAY_MS);
+  }
+  if (/^(?:\s*\d+(?:\.\d+)?\s*(?:ms|h|m|s))+\s*$/i.test(trimmed)) {
+    let total = 0;
+    let matched = false;
+    HEADER_GO_DURATION_PART_RE.lastIndex = 0;
+    let part;
+    while ((part = HEADER_GO_DURATION_PART_RE.exec(trimmed)) !== null) {
+      matched = true;
+      const val = Number(part[1]);
+      const unit = part[2].toLowerCase();
+      if (unit === "ms") total += val;
+      else if (unit === "s") total += val * 1e3;
+      else if (unit === "m") total += val * 6e4;
+      else if (unit === "h") total += val * 36e5;
+    }
+    if (matched && Number.isFinite(total) && total >= 0) {
+      return Math.min(Math.round(total), MAX_HEADER_DELAY_MS);
+    }
+  }
+  const when = Date.parse(trimmed);
+  if (Number.isFinite(when)) {
+    return Math.min(Math.max(0, when - Date.now()), MAX_HEADER_DELAY_MS);
+  }
+  return void 0;
+}
+function captureRateLimitHeaders(res, hintBox) {
+  if (!res || !res.headers || !hintBox || res.status !== 429) return;
+  try {
+    const retryMsRaw = res.headers.get("retry-after-ms");
+    if (retryMsRaw && /^\d+(?:\.\d+)?$/.test(retryMsRaw.trim())) {
+      const ms = Math.round(Number(retryMsRaw.trim()));
+      if (Number.isFinite(ms) && ms >= 0) hintBox.retryAfterMsHeader = Math.min(ms, MAX_HEADER_DELAY_MS);
+    }
+    const reqReset = parseHeaderResetDelayMs(res.headers.get("x-ratelimit-reset-requests"));
+    if (reqReset !== void 0 && reqReset > 0) hintBox.requestsResetMs = reqReset;
+    const tokReset = parseHeaderResetDelayMs(res.headers.get("x-ratelimit-reset-tokens"));
+    if (tokReset !== void 0 && tokReset > 0) hintBox.tokensResetMs = tokReset;
+    const genericRaw = res.headers.get("x-ratelimit-reset-after") || res.headers.get("ratelimit-reset") || res.headers.get("x-ratelimit-reset") || res.headers.get("x-retry-after");
+    const genericReset = parseHeaderResetDelayMs(genericRaw);
+    if (genericReset !== void 0 && genericReset > 0) hintBox.genericResetMs = genericReset;
+  } catch {
+  }
+}
+function ensureRateLimitHeaderHook() {
+  const g = globalThis;
+  if (typeof g.fetch !== "function" || g.fetch === g[SMART_FETCH_HOOK_KEY]) return;
+  const origFetch = g.fetch;
+  const wrappedFetch = async function smartRateLimitFetch(...args) {
+    const res = await origFetch.apply(this, args);
+    const hintBox = retryHintAls.getStore();
+    if (hintBox && res && res.status === 429) {
+      captureRateLimitHeaders(res, hintBox);
+    }
+    return res;
+  };
+  g[SMART_FETCH_HOOK_KEY] = wrappedFetch;
+  g.fetch = wrappedFetch;
+}
+function selectHeaderHintMs(err, hintBox) {
+  if (!hintBox) return void 0;
+  if (hintBox.retryAfterMsHeader !== void 0) return hintBox.retryAfterMsHeader;
+  const msg = String(err?.message ?? "").toLowerCase();
+  if (/\b(?:token|tokens|tpm)\b/.test(msg) && hintBox.tokensResetMs !== void 0) {
+    return hintBox.tokensResetMs;
+  }
+  if (/\b(?:request|requests|rpm)\b/.test(msg) && hintBox.requestsResetMs !== void 0) {
+    return hintBox.requestsResetMs;
+  }
+  const candidates = [hintBox.requestsResetMs, hintBox.tokensResetMs, hintBox.genericResetMs].filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
+  return candidates.length > 0 ? Math.max(...candidates) : void 0;
+}
+function extractWaitDelayMs(err, inPlaceWaits, maxWaitMs, backoffBaseMs, hintBox) {
   if (typeof err?.retryAfterMs === "number" && Number.isFinite(err.retryAfterMs) && err.retryAfterMs >= 0) {
-    return { ms: err.retryAfterMs, explicit: true };
+    return { ms: err.retryAfterMs, explicit: true, source: "retry-after" };
+  }
+  const headerHintMs = selectHeaderHintMs(err, hintBox);
+  if (headerHintMs !== void 0) {
+    return { ms: headerHintMs, explicit: true, source: "ratelimit-header" };
   }
   const msg = String(err?.message ?? "");
   const ext = EXTENDED_WAIT_RE.exec(msg);
   if (ext) {
     const ms = parseExtendedUnitMs(ext[1], ext[2]);
-    if (ms !== void 0) return { ms, explicit: true };
+    if (ms !== void 0) return { ms, explicit: true, source: "body-hint" };
   }
   const jsonRetry = JSON_RETRY_AFTER_RE.exec(msg);
   if (jsonRetry) {
     const secs = Number(jsonRetry[1]);
-    if (Number.isFinite(secs) && secs >= 0) return { ms: Math.round(secs * 1e3), explicit: true };
+    if (Number.isFinite(secs) && secs >= 0) return { ms: Math.round(secs * 1e3), explicit: true, source: "body-hint" };
   }
   const isoMatch = ISO_RESET_TS_RE.exec(msg);
   if (isoMatch) {
     const when = Date.parse(isoMatch[1]);
     if (Number.isFinite(when) && when > Date.now()) {
-      return { ms: when - Date.now(), explicit: true };
+      return { ms: when - Date.now(), explicit: true, source: "iso-reset" };
     }
   }
-  const baseStep = Math.min(5e3, Math.max(1e3, maxWaitMs));
-  return { ms: baseStep * (inPlaceWaits + 1), explicit: false };
+  const baseStep = Math.min(Math.max(1e3, backoffBaseMs || 5e3), Math.max(1e3, maxWaitMs));
+  return { ms: baseStep * (inPlaceWaits + 1), explicit: false, source: "backoff" };
 }
 async function sleepInterruptible(ms, isAborted) {
   const start = Date.now();
@@ -853,6 +946,8 @@ async function runFallbackLoopAttempts(hooks, trace) {
   const attemptSilentMs = hooks.streaming && hooks.abortInFlight ? Math.max(0, hooks.attemptSilentMs ?? getAttemptSilentMs()) : 0;
   const startedAt = Date.now();
   let authorizedWaitMs = 0;
+  let keepaliveTipLogged = false;
+  ensureRateLimitHeaderHook();
   const attempts = hooks.attemptLog ?? [];
   const keyOrdinals = /* @__PURE__ */ new Map();
   const keyOrdinal = (route) => {
@@ -991,7 +1086,6 @@ async function runFallbackLoopAttempts(hooks, trace) {
           return;
         }
       }
-      const MAX_IN_PLACE_WAITS = 3;
       let inPlaceWaits = 0;
       let totalInPlaceWaitMs = 0;
       let retryInPlace = false;
@@ -1000,6 +1094,7 @@ async function runFallbackLoopAttempts(hooks, trace) {
         attemptStartedAt = Date.now();
         silentCapFired = false;
         silentSettled = false;
+        const hintBox = {};
         const settleSilentCap = () => {
           silentSettled = true;
           if (silentTimer) {
@@ -1053,7 +1148,7 @@ async function runFallbackLoopAttempts(hooks, trace) {
         } : void 0;
         let outcome;
         try {
-          outcome = await withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })));
+          outcome = await retryHintAls.run(hintBox, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));
         } catch (err) {
           disarmHedge();
           if (isClientAbortError(err)) {
@@ -1116,15 +1211,21 @@ async function runFallbackLoopAttempts(hooks, trace) {
             const isRateLimit = isRateLimitSignal(err);
             if (smartConfig.waitAndRetryRpm && isRateLimit && !isQuotaExhausted) {
               const maxWaitMs = (smartConfig.maxWaitSeconds || 15) * 1e3;
-              const maxTotalWaitMs = Math.max(maxWaitMs * 2, 45e3);
+              const maxInPlaceWaits = Math.min(Math.max(Number(smartConfig.maxInPlaceWaits) || 3, 1), 10);
+              const backoffBaseMs = Math.min(Math.max(Number(smartConfig.fallbackBackoffSeconds) || 5, 1), 30) * 1e3;
+              const maxTotalWaitMs = Math.min(Math.max(maxWaitMs * maxInPlaceWaits, 45e3), 12e4);
               const jitter = Math.max(0, smartConfig.jitterMs ?? 250);
-              const delayInfo = extractWaitDelayMs(err, inPlaceWaits, maxWaitMs);
+              const delayInfo = extractWaitDelayMs(err, inPlaceWaits, maxWaitMs, backoffBaseMs, hintBox);
               const waitBaseMs = delayInfo.ms;
               const sleepMs = waitBaseMs + jitter;
-              if (inPlaceWaits < MAX_IN_PLACE_WAITS && waitBaseMs <= maxWaitMs && totalInPlaceWaitMs + sleepMs <= maxTotalWaitMs) {
+              if (inPlaceWaits < maxInPlaceWaits && waitBaseMs <= maxWaitMs && totalInPlaceWaitMs + sleepMs <= maxTotalWaitMs) {
                 console.log(
-                  `[SmartFallback] 429 RPM/TPM (#${inPlaceWaits + 1}/${MAX_IN_PLACE_WAITS}, ${delayInfo.explicit ? "esplicito" : "backoff"}) su ${route.platform}/${route.modelId} (chiave ${route.keyId}). Pausa in-place di ${(sleepMs / 1e3).toFixed(2)}s sulla stessa chiave...`
+                  `[SmartFallback] 429 RPM/TPM (#${inPlaceWaits + 1}/${maxInPlaceWaits}, ${delayInfo.source}) su ${route.platform}/${route.modelId} (chiave ${route.keyId}). Pausa in-place di ${(sleepMs / 1e3).toFixed(2)}s sulla stessa chiave...`
                 );
+                if (!keepaliveTipLogged && hooks.streaming && sleepMs >= 2e4 && (!process.env.STREAM_KEEPALIVE_MS || Number(process.env.STREAM_KEEPALIVE_MS) <= 0)) {
+                  keepaliveTipLogged = true;
+                  console.warn("[SmartFallback Tip] Attesa streaming >= 20s senza STREAM_KEEPALIVE_MS attivo: dietro Cloudflare/reverse proxy imposta STREAM_KEEPALIVE_MS=10000 in FreeLLMAPI per prevenire timeout 524/idle.");
+                }
                 const errorClass2 = classifyAttemptError(err);
                 attempts.push({ platform: route.platform, modelId: route.modelId, keyOrdinal: keyOrdinal(route), errorClass: errorClass2 });
                 traceAttempt(errorClass2, err);
@@ -1141,7 +1242,7 @@ async function runFallbackLoopAttempts(hooks, trace) {
                 retryInPlace = true;
                 continue;
               } else {
-                const reason = inPlaceWaits >= MAX_IN_PLACE_WAITS ? `raggiunto limite tentativi in-place (${MAX_IN_PLACE_WAITS})` : waitBaseMs > maxWaitMs ? `attesa (${(waitBaseMs / 1e3).toFixed(1)}s) supera maxWaitSeconds (${smartConfig.maxWaitSeconds}s)` : `attesa cumulativa (${((totalInPlaceWaitMs + sleepMs) / 1e3).toFixed(1)}s) supera cap (${(maxTotalWaitMs / 1e3).toFixed(1)}s)`;
+                const reason = inPlaceWaits >= maxInPlaceWaits ? `raggiunto limite tentativi in-place (${maxInPlaceWaits})` : waitBaseMs > maxWaitMs ? `attesa (${(waitBaseMs / 1e3).toFixed(1)}s) supera maxWaitSeconds (${smartConfig.maxWaitSeconds}s)` : `attesa cumulativa (${((totalInPlaceWaitMs + sleepMs) / 1e3).toFixed(1)}s) supera cap (${(maxTotalWaitMs / 1e3).toFixed(1)}s)`;
                 console.warn(`[SmartFallback] 429 RPM/TPM su ${route.platform}/${route.modelId}: ${reason}.`);
                 if (smartConfig.rotateOnlyOnDailyQuota) {
                   console.warn(`[SmartFallback] Policy Anti-Burning attiva: rotazione chiavi bloccata su 429 del minuto. Termino la richiesta.`);

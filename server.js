@@ -15,6 +15,24 @@ const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'freellmapi.db');
 const SESSION_SECRET = process.env.SESSION_SECRET || process.env.ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
 const MASTER_PASSWORD = process.env.CONSOLE_PASSWORD || null;
 
+const DEFAULT_CONFIG = {
+  waitAndRetryRpm: true,
+  maxWaitSeconds: 15,
+  jitterMs: 250,
+  maxInPlaceWaits: 3,
+  fallbackBackoffSeconds: 5,
+  rotateOnlyOnDailyQuota: true,
+  preFlightTpmCheck: true,
+  strictSingleProvider: true,
+};
+
+function clampConfigNumber(raw, fallback, min, max) {
+  if (raw === '' || raw == null) return fallback;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(Math.max(Math.round(num), min), max);
+}
+
 // Ensure default fallback-config.json and patch/fallback-loop.js exist in config dir
 function ensureConfig() {
   const dir = path.dirname(CONFIG_PATH);
@@ -22,18 +40,9 @@ function ensureConfig() {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   } catch {}
 
-  const defaultCfg = {
-    waitAndRetryRpm: true,
-    maxWaitSeconds: 15,
-    jitterMs: 250,
-    rotateOnlyOnDailyQuota: true,
-    preFlightTpmCheck: true,
-    strictSingleProvider: true,
-  };
-
   try {
     if (!fs.existsSync(CONFIG_PATH)) {
-      fs.writeFileSync(CONFIG_PATH, JSON.stringify(defaultCfg, null, 2), 'utf-8');
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf-8');
     }
   } catch {}
 
@@ -54,19 +63,12 @@ ensureConfig();
 function getConfig() {
   try {
     if (fs.existsSync(CONFIG_PATH)) {
-      return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+      return { ...DEFAULT_CONFIG, ...JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8')) };
     }
   } catch (err) {
     console.error('[Console] Errore lettura config:', err.message);
   }
-  return {
-    waitAndRetryRpm: true,
-    maxWaitSeconds: 15,
-    jitterMs: 250,
-    rotateOnlyOnDailyQuota: true,
-    preFlightTpmCheck: true,
-    strictSingleProvider: true,
-  };
+  return { ...DEFAULT_CONFIG };
 }
 
 // Support native SQLite (node:sqlite) or better-sqlite3 gracefully
@@ -209,7 +211,7 @@ function queryDatabase() {
     return {
       connected: false,
       message: 'Database SQLite non ancora rilevato su disco',
-      summary: { totalKeys: 0, healthyKeys: 0, activeCooldowns: 0, totalLoggedAttempts: 0 },
+      summary: { totalKeys: 0, healthyKeys: 0, activeCooldowns: 0, totalLoggedAttempts: 0, inPlaceRecoveries: 0 },
       cooldowns: [],
       keys: [],
       recentAttempts: [],
@@ -231,15 +233,46 @@ function queryDatabase() {
       keys = typeof q.all === 'function' ? q.all() : [];
     } catch {}
 
+    let inPlaceRecoveries = 0;
     try {
       const q = db.prepare(`
-        SELECT a.id, a.request_id, a.ordinal, a.platform, a.model_id, a.outcome, a.duration_ms, 
-               r.created_at, r.status as req_status
+        SELECT a.id, a.request_id, a.ordinal, a.platform, a.model_id, a.key_ordinal, a.outcome, a.duration_ms,
+               r.created_at, r.status as req_status,
+               CASE
+                 WHEN a.outcome IN ('ok', 'committed') AND EXISTS (
+                   SELECT 1 FROM request_attempts prev
+                   WHERE prev.request_id = a.request_id
+                     AND prev.ordinal < a.ordinal
+                     AND prev.platform = a.platform
+                     AND prev.model_id = a.model_id
+                     AND prev.key_ordinal = a.key_ordinal
+                     AND prev.outcome = 'rate_limit'
+                 ) THEN 1 ELSE 0
+               END AS recovered_in_place
         FROM request_attempts a
         LEFT JOIN requests r ON a.request_id = r.id
         ORDER BY a.id DESC LIMIT 40
       `);
       recentAttempts = typeof q.all === 'function' ? q.all() : [];
+    } catch {}
+
+    try {
+      const qCount = db.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM request_attempts a
+        WHERE a.outcome IN ('ok', 'committed')
+          AND EXISTS (
+            SELECT 1 FROM request_attempts prev
+            WHERE prev.request_id = a.request_id
+              AND prev.ordinal < a.ordinal
+              AND prev.platform = a.platform
+              AND prev.model_id = a.model_id
+              AND prev.key_ordinal = a.key_ordinal
+              AND prev.outcome = 'rate_limit'
+          )
+      `);
+      const row = typeof qCount.get === 'function' ? qCount.get() : null;
+      inPlaceRecoveries = Number(row?.cnt ?? 0);
     } catch {}
 
     if (typeof db.close === 'function') db.close();
@@ -255,6 +288,7 @@ function queryDatabase() {
         healthyKeys,
         activeCooldowns,
         totalLoggedAttempts: recentAttempts.length,
+        inPlaceRecoveries,
       },
       cooldowns: cooldowns.map(c => ({
         ...c,
@@ -269,7 +303,7 @@ function queryDatabase() {
     return {
       connected: false,
       error: err.message,
-      summary: { totalKeys: 0, healthyKeys: 0, activeCooldowns: 0, totalLoggedAttempts: 0 },
+      summary: { totalKeys: 0, healthyKeys: 0, activeCooldowns: 0, totalLoggedAttempts: 0, inPlaceRecoveries: 0 },
       cooldowns: [],
       keys: [],
       recentAttempts: [],
@@ -403,8 +437,10 @@ const server = http.createServer((req, res) => {
         const current = getConfig();
         const updated = {
           waitAndRetryRpm: Boolean(parsed.waitAndRetryRpm ?? current.waitAndRetryRpm),
-          maxWaitSeconds: Math.min(Math.max(Number(parsed.maxWaitSeconds) || 15, 1), 60),
-          jitterMs: Math.min(Math.max(parsed.jitterMs !== '' && parsed.jitterMs != null && Number.isFinite(Number(parsed.jitterMs)) ? Number(parsed.jitterMs) : (current.jitterMs ?? 250), 0), 2000),
+          maxWaitSeconds: clampConfigNumber(parsed.maxWaitSeconds, current.maxWaitSeconds ?? 15, 1, 60),
+          jitterMs: clampConfigNumber(parsed.jitterMs, current.jitterMs ?? 250, 0, 2000),
+          maxInPlaceWaits: clampConfigNumber(parsed.maxInPlaceWaits, current.maxInPlaceWaits ?? 3, 1, 10),
+          fallbackBackoffSeconds: clampConfigNumber(parsed.fallbackBackoffSeconds, current.fallbackBackoffSeconds ?? 5, 1, 30),
           rotateOnlyOnDailyQuota: Boolean(parsed.rotateOnlyOnDailyQuota ?? current.rotateOnlyOnDailyQuota),
           preFlightTpmCheck: Boolean(parsed.preFlightTpmCheck ?? current.preFlightTpmCheck),
           strictSingleProvider: Boolean(parsed.strictSingleProvider ?? current.strictSingleProvider),

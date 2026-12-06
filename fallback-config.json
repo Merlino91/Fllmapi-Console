@@ -2,6 +2,8 @@
   "waitAndRetryRpm": true,
   "maxWaitSeconds": 15,
   "jitterMs": 250,
+  "maxInPlaceWaits": 3,
+  "fallbackBackoffSeconds": 5,
   "rotateOnlyOnDailyQuota": true,
   "preFlightTpmCheck": true,
   "strictSingleProvider": true
