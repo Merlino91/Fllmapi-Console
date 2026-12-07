@@ -58,7 +58,7 @@ function ensureConfig() {
     console.warn('[Console Patch] Impossibile copiare fallback-loop.js:', err.message);
   }
 }
-ensureConfig();
+// Config & patch sync helper (executed on server startup)
 
 function getConfig() {
   try {
@@ -205,7 +205,717 @@ function getAuthUser(req) {
   return null;
 }
 
-function queryDatabase() {
+// ── Token Budget, Quota Pools & Refresh Schedule Helpers (FreeLLMAPI-compatible) ──
+const TOKEN_USAGE_DAY_MS = 86_400_000;
+const TOKEN_USAGE_FIVE_HOUR_MS = 5 * 3_600_000;
+
+const PER_MODEL_BUDGET_PLATFORMS = new Set([
+  'google', 'groq', 'cerebras', 'llmtr', 'septor', 'gizmo', 'lucidity', 'custom',
+]);
+
+const UTC_DAILY_PLATFORMS = new Set([
+  'cloudflare', 'openrouter', 'anyapi', 'modelscope', 'zro', 'novai', 'apinex',
+  'freeinference', 'septor', 'clod', 'blaze', 'lucidity', 'airforce', 'radeon',
+  'kenari', 'kiosapi', 'tanod', 'longcat', 'volcengine',
+]);
+
+const ROLLING_24H_PLATFORMS = new Set([
+  'groq', 'cerebras', 'dreamprompting', 'llmtr', 'simplellm', 'tokenharbor',
+  'kilo', 'ovh', 'llm7',
+]);
+
+const CREDIT_BALANCE_PLATFORMS = new Set([
+  'varosity', 'nvidia', 'cohere', 'reka', 'hetzner', 'aihorde',
+]);
+
+const pacificDateFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles', year: 'numeric', month: 'numeric', day: 'numeric',
+});
+const pacificHourFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23',
+});
+
+function pacificMidnight(now, dayOffset = 0) {
+  const parts = pacificDateFmt.formatToParts(now);
+  const part = (name) => Number(parts.find((p) => p.type === name)?.value ?? 0);
+  const candidate = Date.UTC(part('year'), part('month') - 1, part('day') + dayOffset, 8);
+  return candidate - Number(pacificHourFmt.format(candidate)) * 3_600_000;
+}
+
+function parseBudget(s) {
+  if (!s) return 0;
+  const label = String(s).toLowerCase();
+  const head = label.replace(/\([^)]*\)/g, '').trim();
+  const m = head.match(/~?([\d.]+)(?:-([\d.]+))?([mk])(?![a-z])/);
+  if (!m) return 0;
+  const high = parseFloat(m[2] ?? m[1]);
+  if (Number.isNaN(high)) return 0;
+  const tail = head.slice((m.index ?? 0) + m[0].length);
+  if (/^\s*(?:rpd|rpm|rph|rps|req|requests?|calls?|messages?|prompts?|neurons?)\b/.test(tail)) return 0;
+  const tokens = high * (m[3] === 'm' ? 1_000_000 : 1_000);
+  const period = tail.split(/[,·;]/)[0];
+  const perDay = /\b(?:per\s*)?days?\b|\bdaily\b|\b24\s*h(?:rs?|ours?)?\b/.test(period);
+  return perDay ? tokens * 30 : tokens;
+}
+
+function effectiveMonthlyBudget(m) {
+  const fromLabel = parseBudget(m.monthly_token_budget ?? '');
+  if (fromLabel > 0) return fromLabel;
+  if (m.tpd_limit != null && m.tpd_limit > 0) return m.tpd_limit * 30;
+  return 0;
+}
+
+function normalizeBaseUrl(raw) {
+  return String(raw || '').trim().replace(/\/+$/, '');
+}
+
+function endpointScopeForBaseUrl(baseUrl) {
+  return baseUrl ? normalizeBaseUrl(baseUrl) : '';
+}
+
+const SHARED_PLATFORM_POOLS = {
+  openrouter: (id) => (id.endsWith(':free') ? 'openrouter::free' : 'openrouter::account'),
+  google: () => 'google::project',
+  groq: () => 'groq::account',
+  cerebras: () => 'cerebras::shared',
+  sail: () => 'sail::monthly-credit',
+  aclide: () => 'aclide::monthly-credit',
+  speka: () => 'speka::monthly-credit',
+  nabh: () => 'nabh::monthly-credit',
+  zro: () => 'zro::daily-free',
+  novai: () => 'novai::daily-free',
+  varosity: () => 'varosity::account-credit',
+  rime: () => 'rime::monthly-credit',
+  typecast: () => 'typecast::monthly-credit',
+  cartesia: () => 'cartesia::monthly-credit',
+  silvr: () => 'silvr::daily-free',
+  freetts: () => 'freetts::monthly-characters',
+  freeinference: () => 'freeinference::daily-free',
+  freemodel: () => 'freemodel::account-free',
+  apinex: () => 'apinex::daily-free',
+  onomeo: () => 'onomeo::five-hour-free',
+  iteracompute: () => 'iteracompute::monthly-free',
+  plugsky: () => 'plugsky::fair-use',
+  inferbase: () => 'inferbase::managed-free',
+  simplellm: () => 'simplellm::free',
+  electronhub: (id) => (id.endsWith(':free') ? 'electronhub::daily-free' : 'electronhub::weekly-credit'),
+  experiential: () => 'experiential::monthly-credit',
+  router9: () => 'router9::monthly-credit',
+  septor: () => 'septor::daily-free',
+  clod: () => 'clod::daily-free',
+  speechify: () => 'speechify::monthly-characters',
+  roboflow: () => 'roboflow::monthly-credits',
+  blaze: () => 'blaze::daily-free',
+  lucidity: () => 'lucidity::daily-free',
+  airforce: () => 'airforce::daily-free',
+  dreamprompting: () => 'dreamprompting::daily-free',
+  waterfall: () => 'waterfall::community-free',
+  logfare: () => 'logfare::fair-use',
+  bai: () => 'bai::promo',
+  radeon: () => 'radeon::daily-free',
+  sambanova: () => 'sambanova::shared',
+  nvidia: () => 'nvidia::credit-pool',
+  mistral: () => 'mistral::experiment-pool',
+  cohere: () => 'cohere::trial-pool',
+  cloudflare: () => 'cloudflare::account',
+  zhipu: () => 'zhipu::account',
+  ollama: () => 'ollama::cloud',
+  kilo: () => 'kilo::anonymous',
+  pollinations: () => 'pollinations::account',
+  llm7: () => 'llm7::anonymous',
+  aihorde: () => 'aihorde::anonymous',
+  huggingface: () => 'huggingface::router',
+  opencode: () => 'opencode::promo',
+  routeway: () => 'routeway::free',
+  bazaarlink: () => 'bazaarlink::free',
+  ainative: () => 'ainative::account',
+  aion: () => 'aion::free',
+  requesty: () => 'requesty::free',
+  navy: () => 'navy::free',
+  nara: () => 'nara::free',
+  sealion: () => 'sealion::free',
+  orcarouter: () => 'orcarouter::free',
+  unorouter: () => 'unorouter::free',
+  xkiro: () => 'xkiro::free',
+  anyapi: () => 'anyapi::free',
+  powertokens: () => 'powertokens::account',
+  puter: () => 'puter::account',
+  cheapllm: () => 'cheapllm::account',
+  llmkiwi: () => 'llmkiwi::account',
+  modelscope: () => 'modelscope::account',
+};
+
+function inferPoolForPlatform(platform, modelId) {
+  const normalizedModelId = String(modelId ?? '').trim();
+  const mapper = SHARED_PLATFORM_POOLS[platform];
+  if (mapper) return mapper(normalizedModelId);
+  return normalizedModelId ? `${platform}::${normalizedModelId}` : `${platform}::account`;
+}
+
+function nextUtcMidnightIso(now) {
+  const d = new Date(now);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
+}
+
+function nextMonthUtcIso(now) {
+  const d = new Date(now);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString();
+}
+
+function nextMondayUtcIso(now) {
+  const d = new Date(now);
+  const daysUntilMon = ((8 - d.getUTCDay()) % 7) || 7;
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + daysUntilMon)).toISOString();
+}
+
+function normalizeResetIso(raw) {
+  if (!raw || !String(raw).trim()) return null;
+  const s = String(raw).trim();
+  const normalized = s.includes('T') ? s : `${s.replace(' ', 'T')}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function resolveResetSchedule(
+  platform,
+  poolKey,
+  now,
+  liveResetByPool,
+  liveResetByPlatform,
+  oldest24hByPlatform,
+  oldest5hByPlatform,
+) {
+  const live = liveResetByPool.get(poolKey) ?? liveResetByPlatform.get(platform);
+  if (live) return { resetAt: live, resetCadence: 'live_header' };
+  if (platform === 'google') {
+    return { resetAt: new Date(pacificMidnight(now, 1)).toISOString(), resetCadence: 'daily_pt' };
+  }
+  if (UTC_DAILY_PLATFORMS.has(platform) || poolKey === 'electronhub::daily-free') {
+    return { resetAt: nextUtcMidnightIso(now), resetCadence: 'daily_utc' };
+  }
+  if (platform === 'onomeo') {
+    const oldest = oldest5hByPlatform.get(platform);
+    return {
+      resetAt: oldest != null ? new Date(oldest + TOKEN_USAGE_FIVE_HOUR_MS).toISOString() : null,
+      resetCadence: 'rolling_5h',
+    };
+  }
+  if (ROLLING_24H_PLATFORMS.has(platform)) {
+    const oldest = oldest24hByPlatform.get(platform);
+    return {
+      resetAt: oldest != null ? new Date(oldest + TOKEN_USAGE_DAY_MS).toISOString() : null,
+      resetCadence: 'rolling_24h',
+    };
+  }
+  if (poolKey === 'electronhub::weekly-credit') {
+    return { resetAt: nextMondayUtcIso(now), resetCadence: 'weekly' };
+  }
+  if (CREDIT_BALANCE_PLATFORMS.has(platform)) {
+    return { resetAt: null, resetCadence: 'credits' };
+  }
+  return { resetAt: nextMonthUtcIso(now), resetCadence: 'monthly' };
+}
+
+function getTableColumns(db, tableName) {
+  const cols = new Set();
+  try {
+    const stmt = db.prepare(`PRAGMA table_info(${tableName})`);
+    const rows = typeof stmt.all === 'function' ? stmt.all() : [];
+    for (const r of rows) cols.add(r.name);
+  } catch {}
+  return cols;
+}
+
+function computeTokenUsage(db, now, context = {}) {
+  const {
+    activeCooldownsByPlatform = new Map(),
+    totalKeysByPlatform = new Map(),
+    healthyKeysByPlatform = new Map(),
+    rateLimitedKeysByPlatform = new Map(),
+  } = context;
+
+  const empty = {
+    totalBudget: 0,
+    totalUsed: 0,
+    cappedUsed: 0,
+    monthlyResetAt: nextMonthUtcIso(now),
+    models: [],
+    pools: [],
+    providers: [],
+  };
+
+  let platformSet = new Set();
+  try {
+    const rows = db.prepare('SELECT DISTINCT ak.platform FROM api_keys ak WHERE ak.enabled = 1').all();
+    platformSet = new Set(rows.map((r) => r.platform));
+  } catch {
+    return empty;
+  }
+
+  let activeProfileId = null;
+  let hasActiveProfile = false;
+  try {
+    const settingRow = db.prepare("SELECT value FROM settings WHERE key = 'active_profile_id'").get();
+    activeProfileId = settingRow ? (parseInt(settingRow.value, 10) || null) : null;
+    if (activeProfileId) {
+      const prof = db.prepare('SELECT id FROM profiles WHERE id = ?').get(activeProfileId);
+      hasActiveProfile = Boolean(prof);
+    }
+  } catch {}
+
+  const modelCols = getTableColumns(db, 'models');
+  if (!modelCols.has('platform') || !modelCols.has('model_id')) return empty;
+
+  const selDisplay = modelCols.has('display_name') ? 'm.display_name' : 'm.model_id AS display_name';
+  const selBudget = modelCols.has('monthly_token_budget') ? 'm.monthly_token_budget' : "'' AS monthly_token_budget";
+  const selIntel = modelCols.has('intelligence_rank') ? 'm.intelligence_rank' : '999 AS intelligence_rank';
+  const selRpm = modelCols.has('rpm_limit') ? 'm.rpm_limit' : 'NULL AS rpm_limit';
+  const selRpd = modelCols.has('rpd_limit') ? 'm.rpd_limit' : 'NULL AS rpd_limit';
+  const selTpm = modelCols.has('tpm_limit') ? 'm.tpm_limit' : 'NULL AS tpm_limit';
+  const selTpd = modelCols.has('tpd_limit') ? 'm.tpd_limit' : 'NULL AS tpd_limit';
+  const selScope = modelCols.has('endpoint_scope') ? "COALESCE(m.endpoint_scope, '') AS endpoint_scope" : "'' AS endpoint_scope";
+  const whereEnabled = modelCols.has('enabled') ? 'm.enabled = 1' : '1 = 1';
+  const orderIntel = modelCols.has('intelligence_rank') ? 'm.intelligence_rank ASC, ' : '';
+
+  let rawModels = [];
+  try {
+    if (hasActiveProfile) {
+      rawModels = db.prepare(`
+        SELECT m.id AS model_db_id, m.platform, m.model_id, ${selDisplay}, ${selBudget},
+               pm.priority, pm.enabled, ${selIntel}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}
+        FROM profile_models pm
+        JOIN models m ON m.id = pm.model_db_id
+        WHERE pm.profile_id = ? AND ${whereEnabled}
+        ORDER BY ${orderIntel}pm.priority ASC
+      `).all(activeProfileId);
+    } else {
+      rawModels = db.prepare(`
+        SELECT m.id AS model_db_id, m.platform, m.model_id, ${selDisplay}, ${selBudget},
+               fc.priority, fc.enabled, ${selIntel}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}
+        FROM fallback_config fc
+        JOIN models m ON m.id = fc.model_db_id
+        WHERE ${whereEnabled}
+        ORDER BY ${orderIntel}fc.priority ASC
+      `).all();
+    }
+  } catch {
+    return empty;
+  }
+
+  const usageByModel = new Map();
+  try {
+    const usageRows = db.prepare(`
+      SELECT platform, model_id, tokens AS used
+      FROM model_monthly_usage
+      WHERE month = strftime('%Y-%m', 'now')
+    `).all();
+    for (const r of usageRows) usageByModel.set(`${r.platform}:${r.model_id}`, Number(r.used ?? 0));
+  } catch {}
+
+  const keyCols = getTableColumns(db, 'api_keys');
+  const keyCountMap = new Map();
+  try {
+    const statusFilter = keyCols.has('status') ? "AND status IN ('healthy', 'unknown')" : '';
+    for (const k of db.prepare(`SELECT platform, COUNT(*) AS count FROM api_keys WHERE enabled = 1 ${statusFilter} GROUP BY platform`).all()) {
+      keyCountMap.set(k.platform, Number(k.count ?? 0));
+    }
+  } catch {}
+
+  const enabledCustomScopes = new Set();
+  const customScopeKeyCount = new Map();
+  const customScopeTokenCap = new Map();
+  if (keyCols.has('base_url')) {
+    try {
+      const capSelect = keyCols.has('monthly_token_cap') ? 'COALESCE(monthly_token_cap, 0) AS monthly_token_cap' : '0 AS monthly_token_cap';
+      const statusSelect = keyCols.has('status') ? 'status' : "'healthy' AS status";
+      for (const row of db.prepare(`
+        SELECT base_url, ${statusSelect}, ${capSelect}
+        FROM api_keys
+        WHERE platform = 'custom' AND enabled = 1 AND base_url IS NOT NULL
+      `).all()) {
+        const scope = endpointScopeForBaseUrl(row.base_url);
+        if (!scope) continue;
+        enabledCustomScopes.add(scope);
+        if (row.status === 'healthy' || row.status === 'unknown') {
+          customScopeKeyCount.set(scope, (customScopeKeyCount.get(scope) ?? 0) + 1);
+          if (row.monthly_token_cap > 0) {
+            customScopeTokenCap.set(scope, (customScopeTokenCap.get(scope) ?? 0) + Number(row.monthly_token_cap));
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const activeModels = rawModels.filter((m) => {
+    if (m.platform === 'custom' && m.endpoint_scope) {
+      return enabledCustomScopes.has(m.endpoint_scope);
+    }
+    return platformSet.has(m.platform);
+  });
+
+  const prelim = activeModels.map((m) => {
+    const keys = m.platform === 'custom' && m.endpoint_scope
+      ? Math.max(1, customScopeKeyCount.get(m.endpoint_scope) ?? 1)
+      : Math.max(1, keyCountMap.get(m.platform) ?? 1);
+    return {
+      m,
+      budget: effectiveMonthlyBudget(m) * keys,
+    };
+  });
+
+  const uncappedCountByScope = new Map();
+  for (const { m, budget } of prelim) {
+    if (budget === 0 && m.platform === 'custom' && m.endpoint_scope && (customScopeTokenCap.get(m.endpoint_scope) ?? 0) > 0) {
+      uncappedCountByScope.set(m.endpoint_scope, (uncappedCountByScope.get(m.endpoint_scope) ?? 0) + 1);
+    }
+  }
+  const seenUncappedByScope = new Map();
+
+  const googleFlashSibling = activeModels.find(
+    (m) => m.platform === 'google' && /^gemini-[\d.]+-flash(?!-lite)/i.test(m.model_id),
+  )?.model_id;
+  const googleFlashLiteSibling = activeModels.find(
+    (m) => m.platform === 'google' && /^gemini-[\d.]+-flash-lite/i.test(m.model_id),
+  )?.model_id;
+
+  const isDeduplicatedGoogleAlias = (platform, modelId) => {
+    if (platform !== 'google') return false;
+    if (modelId === 'gemini-flash-latest' && googleFlashSibling) return true;
+    if (modelId === 'gemini-flash-lite-latest' && googleFlashLiteSibling) return true;
+    return false;
+  };
+
+  const resolvePoolKeyForModel = (platform, modelId, endpointScope) => {
+    if (platform === 'custom') return `custom::${endpointScope || 'default'}::${modelId}`;
+    if (platform === 'google') {
+      if (modelId === 'gemini-flash-latest' && googleFlashSibling) {
+        return `google::model::${googleFlashSibling}`;
+      }
+      if (modelId === 'gemini-flash-lite-latest' && googleFlashLiteSibling) {
+        return `google::model::${googleFlashLiteSibling}`;
+      }
+      return `google::model::${modelId}`;
+    }
+    if (PER_MODEL_BUDGET_PLATFORMS.has(platform)) {
+      return `${platform}::model::${modelId}`;
+    }
+    return inferPoolForPlatform(platform, modelId);
+  };
+
+  const liveResetByPool = new Map();
+  const liveResetByPlatform = new Map();
+  try {
+    const pqsCols = getTableColumns(db, 'provider_quota_state');
+    if (pqsCols.has('reset_at') && pqsCols.has('platform')) {
+      const poolCol = pqsCols.has('quota_pool_key') ? 'quota_pool_key' : 'platform';
+      for (const qs of db.prepare(`SELECT platform, ${poolCol} AS quota_pool_key, reset_at FROM provider_quota_state WHERE reset_at IS NOT NULL`).all()) {
+        const iso = normalizeResetIso(qs.reset_at);
+        if (!iso || Date.parse(iso) <= now) continue;
+        const poolKey = qs.quota_pool_key || qs.platform;
+        const prevPool = liveResetByPool.get(poolKey);
+        if (!prevPool || iso < prevPool) liveResetByPool.set(poolKey, iso);
+        const prevPlat = liveResetByPlatform.get(qs.platform);
+        if (!prevPlat || iso < prevPlat) liveResetByPlatform.set(qs.platform, iso);
+      }
+    }
+  } catch {}
+
+  const ptStartMs = pacificMidnight(now, 0);
+  const dNow = new Date(now);
+  const utcStartMs = Date.UTC(dNow.getUTCFullYear(), dNow.getUTCMonth(), dNow.getUTCDate());
+  const rpdUsedByPlatform = new Map();
+  const oldest24hByPlatform = new Map();
+  const oldest5hByPlatform = new Map();
+
+  try {
+    for (const r of db.prepare(
+      "SELECT platform, created_at_ms FROM rate_limit_usage WHERE kind = 'request' AND created_at_ms > ?",
+    ).all(now - TOKEN_USAGE_DAY_MS)) {
+      const prev24 = oldest24hByPlatform.get(r.platform);
+      if (prev24 === undefined || r.created_at_ms < prev24) oldest24hByPlatform.set(r.platform, r.created_at_ms);
+
+      if (r.created_at_ms > now - TOKEN_USAGE_FIVE_HOUR_MS) {
+        const prev5 = oldest5hByPlatform.get(r.platform);
+        if (prev5 === undefined || r.created_at_ms < prev5) oldest5hByPlatform.set(r.platform, r.created_at_ms);
+      }
+
+      const rpdCutoff = r.platform === 'google'
+        ? ptStartMs
+        : (UTC_DAILY_PLATFORMS.has(r.platform) || r.platform === 'electronhub')
+          ? utcStartMs
+          : r.platform === 'onomeo'
+            ? now - TOKEN_USAGE_FIVE_HOUR_MS
+            : now - TOKEN_USAGE_DAY_MS;
+      if (r.created_at_ms > rpdCutoff) {
+        rpdUsedByPlatform.set(r.platform, (rpdUsedByPlatform.get(r.platform) ?? 0) + 1);
+      }
+    }
+  } catch {}
+
+  const modelBudgets = prelim.map(({ m, budget }) => {
+    let resolvedBudget = budget;
+    if (resolvedBudget === 0 && m.platform === 'custom' && m.endpoint_scope) {
+      const cap = customScopeTokenCap.get(m.endpoint_scope) ?? 0;
+      const count = uncappedCountByScope.get(m.endpoint_scope) ?? 0;
+      if (cap > 0 && count > 0) {
+        const idx = seenUncappedByScope.get(m.endpoint_scope) ?? 0;
+        seenUncappedByScope.set(m.endpoint_scope, idx + 1);
+        resolvedBudget = Math.floor(cap / count) + (idx === 0 ? cap % count : 0);
+      }
+    }
+    const poolKey = resolvePoolKeyForModel(m.platform, m.model_id, m.endpoint_scope);
+    const { resetAt, resetCadence } = resolveResetSchedule(
+      m.platform, poolKey, now, liveResetByPool, liveResetByPlatform, oldest24hByPlatform, oldest5hByPlatform,
+    );
+    return {
+      modelDbId: m.model_db_id,
+      displayName: m.display_name || m.model_id,
+      platform: m.platform,
+      modelId: m.model_id,
+      intelligenceRank: m.intelligence_rank,
+      budget: resolvedBudget,
+      used: usageByModel.get(`${m.platform}:${m.model_id}`) ?? 0,
+      enabled: m.enabled === 1,
+      rpmLimit: m.rpm_limit ?? null,
+      rpdLimit: m.rpd_limit ?? null,
+      tpmLimit: m.tpm_limit ?? null,
+      tpdLimit: m.tpd_limit ?? null,
+      resetAt,
+      resetCadence,
+      poolKey,
+    };
+  });
+
+  const poolMap = new Map();
+  for (let i = 0; i < modelBudgets.length; i++) {
+    const mb = modelBudgets[i];
+    const poolKey = mb.poolKey;
+    const existing = poolMap.get(poolKey);
+    if (existing) {
+      existing.budget = Math.max(existing.budget, mb.budget);
+      existing.used += mb.used;
+      existing.modelCount += 1;
+      if (mb.resetAt && (!existing.resetAt || mb.resetAt < existing.resetAt)) {
+        existing.resetAt = mb.resetAt;
+        existing.resetCadence = mb.resetCadence;
+      }
+    } else {
+      poolMap.set(poolKey, {
+        poolKey,
+        platform: mb.platform,
+        budget: mb.budget,
+        used: mb.used,
+        modelCount: 1,
+        resetAt: mb.resetAt,
+        resetCadence: mb.resetCadence,
+      });
+    }
+  }
+  const pools = [...poolMap.values()].sort(
+    (a, b) => b.budget - a.budget || a.poolKey.localeCompare(b.poolKey),
+  );
+
+  const providerMap = new Map();
+  for (const p of pools) {
+    const existing = providerMap.get(p.platform);
+    const poolCappedUsed = p.budget > 0 ? Math.min(p.budget, p.used) : 0;
+    const isSharedPool = !PER_MODEL_BUDGET_PLATFORMS.has(p.platform);
+    if (existing) {
+      existing.budget += p.budget;
+      existing.used += poolCappedUsed;
+      if (p.resetAt && (!existing.resetAt || p.resetAt < existing.resetAt || (p.resetCadence === 'live_header' && existing.resetCadence !== 'live_header'))) {
+        existing.resetAt = p.resetAt;
+        existing.resetCadence = p.resetCadence;
+      }
+    } else {
+      providerMap.set(p.platform, {
+        platform: p.platform,
+        budget: p.budget,
+        used: poolCappedUsed,
+        allUsed: 0,
+        remaining: 0,
+        modelCount: 0,
+        unpublishedCount: 0,
+        rpdUsed: rpdUsedByPlatform.get(p.platform) ?? 0,
+        rpdLimit: null,
+        resetAt: p.resetAt,
+        resetCadence: p.resetCadence,
+        isSharedPool,
+        activeCooldowns: activeCooldownsByPlatform.get(p.platform) ?? 0,
+        totalKeys: totalKeysByPlatform.get(p.platform) ?? 0,
+        healthyKeys: healthyKeysByPlatform.get(p.platform) ?? 0,
+        rateLimitedKeys: rateLimitedKeysByPlatform.get(p.platform) ?? 0,
+      });
+    }
+  }
+
+  for (let i = 0; i < modelBudgets.length; i++) {
+    const mb = modelBudgets[i];
+    const raw = prelim[i].m;
+    const summary = providerMap.get(mb.platform);
+    if (!summary) continue;
+    summary.modelCount += 1;
+    summary.allUsed += mb.used;
+    if (mb.budget <= 0) summary.unpublishedCount += 1;
+    if (mb.rpdLimit != null && mb.rpdLimit > 0 && !isDeduplicatedGoogleAlias(mb.platform, mb.modelId)) {
+      const keys = mb.platform === 'custom' && raw.endpoint_scope
+        ? Math.max(1, customScopeKeyCount.get(raw.endpoint_scope) ?? 1)
+        : Math.max(1, keyCountMap.get(mb.platform) ?? 1);
+      const scaledRpd = mb.rpdLimit * keys;
+      if (summary.isSharedPool) {
+        summary.rpdLimit = Math.max(summary.rpdLimit ?? 0, scaledRpd);
+      } else {
+        summary.rpdLimit = (summary.rpdLimit ?? 0) + scaledRpd;
+      }
+    }
+  }
+
+  for (const summary of providerMap.values()) {
+    summary.remaining = Math.max(0, summary.budget - summary.used);
+  }
+
+  const providers = [...providerMap.values()].sort(
+    (a, b) => b.budget - a.budget || b.modelCount - a.modelCount || a.platform.localeCompare(b.platform),
+  );
+
+  const totalBudget = pools.reduce((s, p) => s + p.budget, 0);
+  const totalUsed = modelBudgets.reduce((s, m) => s + m.used, 0);
+  const cappedUsed = pools.filter((p) => p.budget > 0).reduce((s, p) => s + Math.min(p.budget, p.used), 0);
+
+  return {
+    totalBudget,
+    totalUsed,
+    cappedUsed,
+    monthlyResetAt: nextMonthUtcIso(now),
+    models: modelBudgets,
+    pools,
+    providers,
+  };
+}
+
+function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
+  const safeRange = range === '7d' || range === '30d' ? range : '24h';
+  const offsetInt = Number.isFinite(Number(tzOffsetMin))
+    ? Math.max(-720, Math.min(840, Math.trunc(Number(tzOffsetMin))))
+    : 0;
+  const tzModifier = `${offsetInt >= 0 ? '+' : ''}${offsetInt} minutes`;
+  const sinceModifier = safeRange === '24h' ? '-24 hours' : safeRange === '7d' ? '-7 days' : '-30 days';
+  const bucketExpr = safeRange === '24h'
+    ? "strftime('%Y-%m-%dT%H:00:00', datetime(created_at, ?))"
+    : "strftime('%Y-%m-%d', datetime(created_at, ?))";
+
+  const empty = {
+    range: safeRange,
+    summary: {
+      totalRequests: 0,
+      successCount: 0,
+      failureCount: 0,
+      successRate: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      avgLatencyMs: 0,
+      avgTtfbMs: null,
+    },
+    timeline: [],
+    byPlatform: [],
+  };
+
+  const reqCols = getTableColumns(db, 'requests');
+  if (!reqCols.has('platform') || !reqCols.has('status') || !reqCols.has('created_at')) {
+    return empty;
+  }
+
+  const ttfbExpr = reqCols.has('ttfb_ms') ? 'CAST(ROUND(AVG(CASE WHEN ttfb_ms > 0 THEN ttfb_ms END)) AS INTEGER)' : 'NULL';
+  const whereWindow = `datetime(created_at) >= datetime('now', '${sinceModifier}')`;
+
+  try {
+    const sumRow = db.prepare(`
+      SELECT
+        COUNT(*) AS totalRequests,
+        COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS successCount,
+        COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0) AS failureCount,
+        COALESCE(SUM(input_tokens), 0) AS inputTokens,
+        COALESCE(SUM(output_tokens), 0) AS outputTokens,
+        CAST(ROUND(COALESCE(AVG(NULLIF(latency_ms, 0)), 0)) AS INTEGER) AS avgLatencyMs,
+        ${ttfbExpr} AS avgTtfbMs
+      FROM requests
+      WHERE ${whereWindow}
+    `).get() || {};
+
+    const totalReq = Number(sumRow.totalRequests ?? 0);
+    const okCount = Number(sumRow.successCount ?? 0);
+
+    const timeline = db.prepare(`
+      SELECT
+        ${bucketExpr} AS timestamp,
+        COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS successCount,
+        COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0) AS failureCount,
+        COALESCE(SUM(input_tokens), 0) AS inputTokens,
+        COALESCE(SUM(output_tokens), 0) AS outputTokens
+      FROM requests
+      WHERE ${whereWindow}
+      GROUP BY timestamp
+      ORDER BY timestamp ASC
+    `).all(tzModifier).map((r) => ({
+      timestamp: r.timestamp,
+      successCount: Number(r.successCount ?? 0),
+      failureCount: Number(r.failureCount ?? 0),
+      inputTokens: Number(r.inputTokens ?? 0),
+      outputTokens: Number(r.outputTokens ?? 0),
+    }));
+
+    const byPlatform = db.prepare(`
+      SELECT
+        platform,
+        COUNT(*) AS requests,
+        COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS successCount,
+        COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0) AS failureCount,
+        CAST(ROUND(COALESCE(AVG(NULLIF(latency_ms, 0)), 0)) AS INTEGER) AS avgLatencyMs,
+        ${ttfbExpr} AS avgTtfbMs,
+        COALESCE(SUM(input_tokens), 0) AS inputTokens,
+        COALESCE(SUM(output_tokens), 0) AS outputTokens
+      FROM requests
+      WHERE ${whereWindow}
+      GROUP BY platform
+      ORDER BY requests DESC
+      LIMIT 12
+    `).all().map((r) => {
+      const reqs = Number(r.requests ?? 0);
+      const ok = Number(r.successCount ?? 0);
+      return {
+        platform: r.platform,
+        requests: reqs,
+        successCount: ok,
+        failureCount: Number(r.failureCount ?? 0),
+        successRate: reqs > 0 ? Math.round((ok / reqs) * 100) : 0,
+        avgLatencyMs: Number(r.avgLatencyMs ?? 0),
+        avgTtfbMs: r.avgTtfbMs != null ? Number(r.avgTtfbMs) : null,
+        inputTokens: Number(r.inputTokens ?? 0),
+        outputTokens: Number(r.outputTokens ?? 0),
+      };
+    });
+
+    return {
+      range: safeRange,
+      summary: {
+        totalRequests: totalReq,
+        successCount: okCount,
+        failureCount: Number(sumRow.failureCount ?? 0),
+        successRate: totalReq > 0 ? Math.round((okCount / totalReq) * 100) : 0,
+        inputTokens: Number(sumRow.inputTokens ?? 0),
+        outputTokens: Number(sumRow.outputTokens ?? 0),
+        avgLatencyMs: Number(sumRow.avgLatencyMs ?? 0),
+        avgTtfbMs: sumRow.avgTtfbMs != null ? Number(sumRow.avgTtfbMs) : null,
+      },
+      timeline,
+      byPlatform,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function queryDatabase(options = {}) {
   const db = getDbInstance();
   if (!db) {
     return {
@@ -213,8 +923,11 @@ function queryDatabase() {
       message: 'Database SQLite non ancora rilevato su disco',
       summary: { totalKeys: 0, healthyKeys: 0, activeCooldowns: 0, totalLoggedAttempts: 0, inPlaceRecoveries: 0 },
       cooldowns: [],
+      activeCooldownsByPlatform: {},
       keys: [],
       recentAttempts: [],
+      tokenUsage: null,
+      analytics: null,
     };
   }
 
@@ -303,10 +1016,53 @@ function queryDatabase() {
       inPlaceRecoveries = Number(row?.cnt ?? 0);
     } catch {}
 
+    const nowMs = Date.now();
+    const activeCooldownsByPlatform = new Map();
+    let totalActiveCooldowns = 0;
+    try {
+      const cdCounts = db.prepare(
+        'SELECT platform, COUNT(*) AS cnt FROM rate_limit_cooldowns WHERE expires_at_ms > ? GROUP BY platform',
+      ).all(nowMs);
+      for (const row of cdCounts) {
+        const cnt = Number(row.cnt ?? 0);
+        if (cnt > 0) {
+          activeCooldownsByPlatform.set(row.platform, cnt);
+          totalActiveCooldowns += cnt;
+        }
+      }
+    } catch {
+      for (const c of cooldowns) {
+        if (c.expires_at_ms > nowMs) {
+          activeCooldownsByPlatform.set(c.platform, (activeCooldownsByPlatform.get(c.platform) ?? 0) + 1);
+          totalActiveCooldowns += 1;
+        }
+      }
+    }
+
+    const totalKeysByPlatform = new Map();
+    const healthyKeysByPlatform = new Map();
+    const rateLimitedKeysByPlatform = new Map();
+    for (const k of keys) {
+      totalKeysByPlatform.set(k.platform, (totalKeysByPlatform.get(k.platform) ?? 0) + 1);
+      if (k.enabled && k.status !== 'invalid') {
+        healthyKeysByPlatform.set(k.platform, (healthyKeysByPlatform.get(k.platform) ?? 0) + 1);
+      }
+      if (k.enabled && k.status === 'rate_limited') {
+        rateLimitedKeysByPlatform.set(k.platform, (rateLimitedKeysByPlatform.get(k.platform) ?? 0) + 1);
+      }
+    }
+
+    const tokenUsage = computeTokenUsage(db, nowMs, {
+      activeCooldownsByPlatform,
+      totalKeysByPlatform,
+      healthyKeysByPlatform,
+      rateLimitedKeysByPlatform,
+    });
+    const analytics = computeAnalytics(db, options);
+
     if (typeof db.close === 'function') db.close();
 
-    const nowMs = Date.now();
-    const activeCooldowns = cooldowns.filter(c => c.expires_at_ms > nowMs).length;
+    const activeCooldowns = totalActiveCooldowns;
     const healthyKeys = keys.filter(k => k.enabled && k.status !== 'invalid').length;
 
     return {
@@ -323,8 +1079,11 @@ function queryDatabase() {
         isExpired: c.expires_at_ms <= nowMs,
         remainingSec: Math.max(0, Math.ceil((c.expires_at_ms - nowMs) / 1000)),
       })),
+      activeCooldownsByPlatform: Object.fromEntries(activeCooldownsByPlatform),
       keys,
       recentAttempts,
+      tokenUsage,
+      analytics,
     };
   } catch (err) {
     if (db && typeof db.close === 'function') db.close();
@@ -333,8 +1092,11 @@ function queryDatabase() {
       error: err.message,
       summary: { totalKeys: 0, healthyKeys: 0, activeCooldowns: 0, totalLoggedAttempts: 0, inPlaceRecoveries: 0 },
       cooldowns: [],
+      activeCooldownsByPlatform: {},
       keys: [],
       recentAttempts: [],
+      tokenUsage: null,
+      analytics: null,
     };
   }
 }
@@ -486,7 +1248,9 @@ const server = http.createServer((req, res) => {
 
   // 7. GET /api/database (protetto)
   if (req.method === 'GET' && url.pathname === '/api/database') {
-    sendJson(200, queryDatabase());
+    const range = url.searchParams.get('range') || '24h';
+    const tzOffsetMin = parseInt(url.searchParams.get('tzOffset') || '0', 10) || 0;
+    sendJson(200, queryDatabase({ range, tzOffsetMin }));
     return;
   }
 
@@ -494,7 +1258,27 @@ const server = http.createServer((req, res) => {
   sendJson(404, { error: 'Endpoint non trovato' });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[FLLMAPI Console] Server avviato con successo su http://0.0.0.0:${PORT}`);
-  console.log(`[FLLMAPI Console] Protezione attiva: autenticazione sincronizzata con account FreeLLMAPI`);
-});
+const isMainModule = (() => {
+  try {
+    return Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+  } catch {
+    return Boolean(process.argv[1]) && path.resolve(process.argv[1]) === __filename;
+  }
+})();
+if (isMainModule) {
+  ensureConfig();
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`[FLLMAPI Console] Server avviato con successo su http://0.0.0.0:${PORT}`);
+    console.log(`[FLLMAPI Console] Protezione attiva: autenticazione sincronizzata con account FreeLLMAPI`);
+  });
+}
+
+export {
+  computeTokenUsage,
+  computeAnalytics,
+  parseBudget,
+  effectiveMonthlyBudget,
+  pacificMidnight,
+  inferPoolForPlatform,
+  resolveResetSchedule,
+};
