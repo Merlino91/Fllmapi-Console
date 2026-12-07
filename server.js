@@ -242,19 +242,26 @@ function pacificMidnight(now, dayOffset = 0) {
   return candidate - Number(pacificHourFmt.format(candidate)) * 3_600_000;
 }
 
-function parseBudget(s) {
-  if (!s) return 0;
+function parseBudgetParts(s) {
+  if (!s) return { tokens: 0, perDay: false };
   const label = String(s).toLowerCase();
   const head = label.replace(/\([^)]*\)/g, '').trim();
   const m = head.match(/~?([\d.]+)(?:-([\d.]+))?([mk])(?![a-z])/);
-  if (!m) return 0;
+  if (!m) return { tokens: 0, perDay: false };
   const high = parseFloat(m[2] ?? m[1]);
-  if (Number.isNaN(high)) return 0;
+  if (Number.isNaN(high)) return { tokens: 0, perDay: false };
   const tail = head.slice((m.index ?? 0) + m[0].length);
-  if (/^\s*(?:rpd|rpm|rph|rps|req|requests?|calls?|messages?|prompts?|neurons?)\b/.test(tail)) return 0;
+  if (/^\s*(?:rpd|rpm|rph|rps|req|requests?|calls?|messages?|prompts?|neurons?)\b/.test(tail)) {
+    return { tokens: 0, perDay: false };
+  }
   const tokens = high * (m[3] === 'm' ? 1_000_000 : 1_000);
   const period = tail.split(/[,·;]/)[0];
   const perDay = /\b(?:per\s*)?days?\b|\bdaily\b|\b24\s*h(?:rs?|ours?)?\b/.test(period);
+  return { tokens, perDay };
+}
+
+function parseBudget(s) {
+  const { tokens, perDay } = parseBudgetParts(s);
   return perDay ? tokens * 30 : tokens;
 }
 
@@ -263,6 +270,31 @@ function effectiveMonthlyBudget(m) {
   if (fromLabel > 0) return fromLabel;
   if (m.tpd_limit != null && m.tpd_limit > 0) return m.tpd_limit * 30;
   return 0;
+}
+
+function effectiveDailyBudget(m) {
+  if (m.tpd_limit != null && m.tpd_limit > 0) return Number(m.tpd_limit);
+  const { tokens, perDay } = parseBudgetParts(m.monthly_token_budget ?? '');
+  return perDay ? tokens : 0;
+}
+
+const MONTHLY_POOL_PLATFORMS = new Set([
+  'mistral', 'iteracompute', 'freemodel', 'inferbase', 'jamai', 'meldport',
+  'zhipu', 'router9', 'experiential', 'aclide', 'speka', 'nabh', 'sail',
+  'cartesia', 'typecast', 'speechify', 'roboflow', 'gizmo', 'moondream', 'apify',
+]);
+
+function resolveMonthlyBudgetKind(m, resolvedBudget, cadence) {
+  if (!resolvedBudget || resolvedBudget <= 0) return 'none';
+  if (m.platform === 'custom' && (!m.tpd_limit || m.tpd_limit <= 0)) return 'monthly_real';
+  const { tokens, perDay } = parseBudgetParts(m.monthly_token_budget ?? '');
+  if (perDay || (tokens === 0 && m.tpd_limit != null && m.tpd_limit > 0)) return 'daily_projected';
+  const label = String(m.monthly_token_budget ?? '').toLowerCase();
+  const explicitMonthly = /\b(?:per\s*)?(?:mo|month|monthly)\b/.test(label);
+  if (explicitMonthly || MONTHLY_POOL_PLATFORMS.has(m.platform) || cadence === 'monthly' || cadence === 'credits') {
+    return 'monthly_real';
+  }
+  return 'catalog_est';
 }
 
 function normalizeBaseUrl(raw) {
@@ -623,34 +655,64 @@ function computeTokenUsage(db, now, context = {}) {
   const ptStartMs = pacificMidnight(now, 0);
   const dNow = new Date(now);
   const utcStartMs = Date.UTC(dNow.getUTCFullYear(), dNow.getUTCMonth(), dNow.getUTCDate());
+  const fiveHoursAgo = now - TOKEN_USAGE_FIVE_HOUR_MS;
+  const dayAgo = now - TOKEN_USAGE_DAY_MS;
+  const utcPlatforms = [...UTC_DAILY_PLATFORMS, 'electronhub'];
+  const utcPlaceholders = utcPlatforms.map(() => '?').join(', ');
+
   const rpdUsedByPlatform = new Map();
+  const tpdUsedByPlatform = new Map();
+  const rpdUsedByModel = new Map();
+  const tpdUsedByModel = new Map();
   const oldest24hByPlatform = new Map();
   const oldest5hByPlatform = new Map();
 
   try {
-    for (const r of db.prepare(
-      "SELECT platform, created_at_ms FROM rate_limit_usage WHERE kind = 'request' AND created_at_ms > ?",
-    ).all(now - TOKEN_USAGE_DAY_MS)) {
-      const prev24 = oldest24hByPlatform.get(r.platform);
-      if (prev24 === undefined || r.created_at_ms < prev24) oldest24hByPlatform.set(r.platform, r.created_at_ms);
+    const rluCols = getTableColumns(db, 'rate_limit_usage');
+    const tokensColExpr = rluCols.has('tokens') ? 'COALESCE(tokens, 0)' : '0';
+    const hasModelCol = rluCols.has('model_id');
+    const modelSelectExpr = hasModelCol ? 'model_id' : "'' AS model_id";
+    const groupByExpr = hasModelCol ? 'GROUP BY platform, model_id' : 'GROUP BY platform';
+    const windowCaseSql = `CASE WHEN platform = 'google' THEN ? WHEN platform IN (${utcPlaceholders}) THEN ? WHEN platform = 'onomeo' THEN ? ELSE ? END`;
 
-      if (r.created_at_ms > now - TOKEN_USAGE_FIVE_HOUR_MS) {
-        const prev5 = oldest5hByPlatform.get(r.platform);
-        if (prev5 === undefined || r.created_at_ms < prev5) oldest5hByPlatform.set(r.platform, r.created_at_ms);
+    const rluRows = db.prepare(`
+      SELECT platform, ${modelSelectExpr},
+             SUM(CASE WHEN kind = 'request' AND created_at_ms > (${windowCaseSql}) THEN 1 ELSE 0 END) AS rpd_used,
+             SUM(CASE WHEN kind = 'tokens' AND created_at_ms > (${windowCaseSql}) THEN ${tokensColExpr} ELSE 0 END) AS tpd_used,
+             MIN(CASE WHEN kind = 'request' THEN created_at_ms END) AS oldest_req_24h,
+             MIN(CASE WHEN kind = 'request' AND created_at_ms > ? THEN created_at_ms END) AS oldest_req_5h
+      FROM rate_limit_usage
+      WHERE created_at_ms > ?
+      ${groupByExpr}
+    `).all(
+      ptStartMs, ...utcPlatforms, utcStartMs, fiveHoursAgo, dayAgo,
+      ptStartMs, ...utcPlatforms, utcStartMs, fiveHoursAgo, dayAgo,
+      fiveHoursAgo, dayAgo,
+    );
+
+    for (const r of rluRows) {
+      const rpd = Number(r.rpd_used ?? 0);
+      const tpd = Number(r.tpd_used ?? 0);
+      if (rpd > 0) {
+        rpdUsedByPlatform.set(r.platform, (rpdUsedByPlatform.get(r.platform) ?? 0) + rpd);
+        if (r.model_id) rpdUsedByModel.set(`${r.platform}:${r.model_id}`, rpd);
       }
-
-      const rpdCutoff = r.platform === 'google'
-        ? ptStartMs
-        : (UTC_DAILY_PLATFORMS.has(r.platform) || r.platform === 'electronhub')
-          ? utcStartMs
-          : r.platform === 'onomeo'
-            ? now - TOKEN_USAGE_FIVE_HOUR_MS
-            : now - TOKEN_USAGE_DAY_MS;
-      if (r.created_at_ms > rpdCutoff) {
-        rpdUsedByPlatform.set(r.platform, (rpdUsedByPlatform.get(r.platform) ?? 0) + 1);
+      if (tpd > 0) {
+        tpdUsedByPlatform.set(r.platform, (tpdUsedByPlatform.get(r.platform) ?? 0) + tpd);
+        if (r.model_id) tpdUsedByModel.set(`${r.platform}:${r.model_id}`, tpd);
+      }
+      if (r.oldest_req_24h != null) {
+        const prev24 = oldest24hByPlatform.get(r.platform);
+        if (prev24 === undefined || r.oldest_req_24h < prev24) oldest24hByPlatform.set(r.platform, r.oldest_req_24h);
+      }
+      if (r.oldest_req_5h != null) {
+        const prev5 = oldest5hByPlatform.get(r.platform);
+        if (prev5 === undefined || r.oldest_req_5h < prev5) oldest5hByPlatform.set(r.platform, r.oldest_req_5h);
       }
     }
   } catch {}
+
+  const monthlyResetIso = nextMonthUtcIso(now);
 
   const modelBudgets = prelim.map(({ m, budget }) => {
     let resolvedBudget = budget;
@@ -663,10 +725,23 @@ function computeTokenUsage(db, now, context = {}) {
         resolvedBudget = Math.floor(cap / count) + (idx === 0 ? cap % count : 0);
       }
     }
+    const keys = m.platform === 'custom' && m.endpoint_scope
+      ? Math.max(1, customScopeKeyCount.get(m.endpoint_scope) ?? 1)
+      : Math.max(1, keyCountMap.get(m.platform) ?? 1);
+
     const poolKey = resolvePoolKeyForModel(m.platform, m.model_id, m.endpoint_scope);
     const { resetAt, resetCadence } = resolveResetSchedule(
       m.platform, poolKey, now, liveResetByPool, liveResetByPlatform, oldest24hByPlatform, oldest5hByPlatform,
     );
+    const modelMonthlyCadence = CREDIT_BALANCE_PLATFORMS.has(m.platform) ? 'credits' : 'monthly';
+    const modelMonthlyResetAt = modelMonthlyCadence === 'credits' ? null : monthlyResetIso;
+    const isAliasDuplicate = isDeduplicatedGoogleAlias(m.platform, m.model_id);
+    const isSharedPool = !PER_MODEL_BUDGET_PLATFORMS.has(m.platform);
+
+    const perKeyTpd = effectiveDailyBudget(m);
+    const scaledTpdLimit = perKeyTpd > 0 ? perKeyTpd * keys : null;
+    const scaledRpdLimit = (m.rpd_limit != null && m.rpd_limit > 0) ? m.rpd_limit * keys : null;
+
     return {
       modelDbId: m.model_db_id,
       displayName: m.display_name || m.model_id,
@@ -674,14 +749,24 @@ function computeTokenUsage(db, now, context = {}) {
       modelId: m.model_id,
       intelligenceRank: m.intelligence_rank,
       budget: resolvedBudget,
+      monthlyBudgetKind: resolveMonthlyBudgetKind(m, resolvedBudget, resetCadence),
       used: usageByModel.get(`${m.platform}:${m.model_id}`) ?? 0,
       enabled: m.enabled === 1,
+      activeKeys: keys,
       rpmLimit: m.rpm_limit ?? null,
       rpdLimit: m.rpd_limit ?? null,
+      scaledRpdLimit,
+      rpdUsed: rpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0,
       tpmLimit: m.tpm_limit ?? null,
-      tpdLimit: m.tpd_limit ?? null,
+      tpdLimit: perKeyTpd > 0 ? perKeyTpd : null,
+      scaledTpdLimit,
+      tpdUsed: tpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0,
+      isAliasDuplicate,
+      isSharedPool,
       resetAt,
       resetCadence,
+      monthlyResetAt: modelMonthlyResetAt,
+      monthlyResetCadence: modelMonthlyCadence,
       poolKey,
     };
   });
@@ -694,7 +779,13 @@ function computeTokenUsage(db, now, context = {}) {
     if (existing) {
       existing.budget = Math.max(existing.budget, mb.budget);
       existing.used += mb.used;
+      existing.tpdLimit = Math.max(existing.tpdLimit ?? 0, mb.scaledTpdLimit ?? 0) || null;
+      existing.tpdUsed += mb.tpdUsed;
+      existing.rpdLimit = Math.max(existing.rpdLimit ?? 0, mb.scaledRpdLimit ?? 0) || null;
       existing.modelCount += 1;
+      if (existing.monthlyBudgetKind !== 'monthly_real' && mb.monthlyBudgetKind === 'monthly_real') {
+        existing.monthlyBudgetKind = 'monthly_real';
+      }
       if (mb.resetAt && (!existing.resetAt || mb.resetAt < existing.resetAt)) {
         existing.resetAt = mb.resetAt;
         existing.resetCadence = mb.resetCadence;
@@ -704,10 +795,16 @@ function computeTokenUsage(db, now, context = {}) {
         poolKey,
         platform: mb.platform,
         budget: mb.budget,
+        monthlyBudgetKind: mb.monthlyBudgetKind,
         used: mb.used,
+        tpdLimit: mb.scaledTpdLimit ?? null,
+        tpdUsed: mb.tpdUsed,
+        rpdLimit: mb.scaledRpdLimit ?? null,
         modelCount: 1,
         resetAt: mb.resetAt,
         resetCadence: mb.resetCadence,
+        monthlyResetAt: mb.monthlyResetAt,
+        monthlyResetCadence: mb.monthlyResetCadence,
       });
     }
   }
@@ -723,6 +820,14 @@ function computeTokenUsage(db, now, context = {}) {
     if (existing) {
       existing.budget += p.budget;
       existing.used += poolCappedUsed;
+      if (p.tpdLimit != null && p.tpdLimit > 0) {
+        existing.tpdLimit = (existing.tpdLimit ?? 0) + p.tpdLimit;
+      }
+      if (existing.monthlyBudgetKind === 'none' && p.monthlyBudgetKind !== 'none') {
+        existing.monthlyBudgetKind = p.monthlyBudgetKind;
+      } else if (existing.monthlyBudgetKind !== 'monthly_real' && p.monthlyBudgetKind === 'monthly_real') {
+        existing.monthlyBudgetKind = 'monthly_real';
+      }
       if (p.resetAt && (!existing.resetAt || p.resetAt < existing.resetAt || (p.resetCadence === 'live_header' && existing.resetCadence !== 'live_header'))) {
         existing.resetAt = p.resetAt;
         existing.resetCadence = p.resetCadence;
@@ -731,6 +836,7 @@ function computeTokenUsage(db, now, context = {}) {
       providerMap.set(p.platform, {
         platform: p.platform,
         budget: p.budget,
+        monthlyBudgetKind: p.monthlyBudgetKind,
         used: poolCappedUsed,
         allUsed: 0,
         remaining: 0,
@@ -738,8 +844,16 @@ function computeTokenUsage(db, now, context = {}) {
         unpublishedCount: 0,
         rpdUsed: rpdUsedByPlatform.get(p.platform) ?? 0,
         rpdLimit: null,
+        rpdRemaining: null,
+        tpdUsed: tpdUsedByPlatform.get(p.platform) ?? 0,
+        tpdLimit: p.tpdLimit ?? null,
+        tpdRemaining: null,
+        rpmMax: null,
+        tpmMax: null,
         resetAt: p.resetAt,
         resetCadence: p.resetCadence,
+        monthlyResetAt: p.monthlyResetAt,
+        monthlyResetCadence: p.monthlyResetCadence,
         isSharedPool,
         activeCooldowns: activeCooldownsByPlatform.get(p.platform) ?? 0,
         totalKeys: totalKeysByPlatform.get(p.platform) ?? 0,
@@ -751,42 +865,74 @@ function computeTokenUsage(db, now, context = {}) {
 
   for (let i = 0; i < modelBudgets.length; i++) {
     const mb = modelBudgets[i];
-    const raw = prelim[i].m;
     const summary = providerMap.get(mb.platform);
     if (!summary) continue;
     summary.modelCount += 1;
     summary.allUsed += mb.used;
     if (mb.budget <= 0) summary.unpublishedCount += 1;
-    if (mb.rpdLimit != null && mb.rpdLimit > 0 && !isDeduplicatedGoogleAlias(mb.platform, mb.modelId)) {
-      const keys = mb.platform === 'custom' && raw.endpoint_scope
-        ? Math.max(1, customScopeKeyCount.get(raw.endpoint_scope) ?? 1)
-        : Math.max(1, keyCountMap.get(mb.platform) ?? 1);
-      const scaledRpd = mb.rpdLimit * keys;
+    if (mb.rpmLimit != null && mb.rpmLimit > 0) {
+      summary.rpmMax = Math.max(summary.rpmMax ?? 0, mb.rpmLimit);
+    }
+    if (mb.tpmLimit != null && mb.tpmLimit > 0) {
+      summary.tpmMax = Math.max(summary.tpmMax ?? 0, mb.tpmLimit);
+    }
+    if (mb.scaledRpdLimit != null && mb.scaledRpdLimit > 0 && !mb.isAliasDuplicate) {
       if (summary.isSharedPool) {
-        summary.rpdLimit = Math.max(summary.rpdLimit ?? 0, scaledRpd);
+        summary.rpdLimit = Math.max(summary.rpdLimit ?? 0, mb.scaledRpdLimit);
       } else {
-        summary.rpdLimit = (summary.rpdLimit ?? 0) + scaledRpd;
+        summary.rpdLimit = (summary.rpdLimit ?? 0) + mb.scaledRpdLimit;
       }
     }
   }
 
   for (const summary of providerMap.values()) {
     summary.remaining = Math.max(0, summary.budget - summary.used);
+    summary.rpdRemaining = summary.rpdLimit != null ? Math.max(0, summary.rpdLimit - summary.rpdUsed) : null;
+    summary.tpdRemaining = summary.tpdLimit != null ? Math.max(0, summary.tpdLimit - summary.tpdUsed) : null;
   }
 
   const providers = [...providerMap.values()].sort(
-    (a, b) => b.budget - a.budget || b.modelCount - a.modelCount || a.platform.localeCompare(b.platform),
+    (a, b) => (b.rpdLimit ?? 0) - (a.rpdLimit ?? 0) || b.budget - a.budget || b.modelCount - a.modelCount || a.platform.localeCompare(b.platform),
   );
 
   const totalBudget = pools.reduce((s, p) => s + p.budget, 0);
   const totalUsed = modelBudgets.reduce((s, m) => s + m.used, 0);
   const cappedUsed = pools.filter((p) => p.budget > 0).reduce((s, p) => s + Math.min(p.budget, p.used), 0);
 
+  let totalRpdLimit = 0;
+  let totalRpdUsedCapped = 0;
+  let totalRpdUsedAll = 0;
+  let totalTpdLimit = 0;
+  let totalTpdUsedCapped = 0;
+  let totalTpdUsedAll = 0;
+  for (const p of providers) {
+    totalRpdUsedAll += p.rpdUsed;
+    totalTpdUsedAll += p.tpdUsed;
+    if (p.rpdLimit != null && p.rpdLimit > 0) {
+      totalRpdLimit += p.rpdLimit;
+      totalRpdUsedCapped += Math.min(p.rpdLimit, p.rpdUsed);
+    }
+    if (p.tpdLimit != null && p.tpdLimit > 0) {
+      totalTpdLimit += p.tpdLimit;
+      totalTpdUsedCapped += Math.min(p.tpdLimit, p.tpdUsed);
+    }
+  }
+
   return {
     totalBudget,
     totalUsed,
     cappedUsed,
-    monthlyResetAt: nextMonthUtcIso(now),
+    monthlyResetAt: monthlyResetIso,
+    daily: {
+      totalRpdLimit,
+      totalRpdUsedCapped,
+      totalRpdUsedAll,
+      totalRpdRemaining: Math.max(0, totalRpdLimit - totalRpdUsedCapped),
+      totalTpdLimit,
+      totalTpdUsedCapped,
+      totalTpdUsedAll,
+      totalTpdRemaining: Math.max(0, totalTpdLimit - totalTpdUsedCapped),
+    },
     models: modelBudgets,
     pools,
     providers,
@@ -1278,6 +1424,7 @@ export {
   computeAnalytics,
   parseBudget,
   effectiveMonthlyBudget,
+  effectiveDailyBudget,
   pacificMidnight,
   inferPoolForPlatform,
   resolveResetSchedule,

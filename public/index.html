@@ -357,17 +357,18 @@
           </div>
         </div>
 
-        <!-- TRUE ACCESSIBLE TOKENS & PROVIDER QUOTAS (570053f2 + Cooldowns) -->
+        <!-- QUOTES & REFRESH OVERVIEW (24h Daily RPD/TPD vs 30d Recalculated Monthly) -->
         <section class="rounded-3xl border bg-card p-5 space-y-4">
           <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
-              <h2 class="text-sm font-medium">Budget Token Accessibile &amp; Refresh Provider</h2>
+              <h2 id="quota-section-title" class="text-sm font-medium">Quote Operative di Oggi (RPD · TPD · Rate)</h2>
+              <span id="quota-mode-badge" class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">Oggi · Live</span>
             </div>
             <div id="budget-header-summary" class="text-xs text-muted-foreground tabular-nums">Caricamento quote...</div>
           </div>
 
-          <!-- Deduplicated Stacked Pool Bar -->
+          <!-- Stacked Capacity Bar (RPD remaining in 24h/7d, Monthly Pool remaining in 30d) -->
           <div id="budget-stacked-bar" class="flex h-2.5 rounded-full overflow-hidden bg-muted"></div>
 
           <!-- Provider Quota & Active Cooldown Grid -->
@@ -375,18 +376,34 @@
             <div class="text-xs text-muted-foreground py-2">Nessun provider configurato.</div>
           </div>
 
-          <!-- Collapsible Flat Model Legend -->
-          <div id="budget-legend-wrap" class="overflow-hidden transition-[max-height] duration-300 ease-in-out">
-            <div id="budget-legend-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-1.5 text-xs tabular-nums"></div>
+          <!-- Model Breakdown Toolbar & Table -->
+          <div class="pt-2 border-t space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span id="model-table-caption" class="text-xs font-medium text-muted-foreground">Dettaglio Modelli Attivi</span>
+              <div class="inline-flex gap-1 rounded-xl border p-0.5 bg-background/50" role="group" aria-label="Filtro modelli">
+                <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-filter="all" onclick="setModelFilter('all')">Tutti</button>
+                <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="used" onclick="setModelFilter('used')">Con traffico</button>
+                <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="limited" onclick="setModelFilter('limited')">Con limiti</button>
+              </div>
+            </div>
+
+            <div id="budget-legend-wrap" class="overflow-hidden transition-[max-height] duration-300 ease-in-out rounded-2xl border">
+              <div class="overflow-x-auto">
+                <table id="quota-model-table" class="w-full text-left text-xs tabular-nums">
+                  <thead id="quota-model-thead" class="border-b bg-muted/30 text-muted-foreground font-medium"></thead>
+                  <tbody id="budget-legend-grid" class="divide-y"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <p id="budget-unpublished-note" class="hidden text-xs text-muted-foreground"></p>
+
+            <button type="button" id="legend-toggle-btn" onclick="toggleLegend()"
+              class="hidden w-full items-center justify-center gap-1 pt-1 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer">
+              <span id="legend-toggle-label">Mostra tutti</span>
+              <svg id="legend-toggle-chevron" class="size-3.5 transition-transform duration-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
           </div>
-
-          <p id="budget-unpublished-note" class="hidden text-xs text-muted-foreground"></p>
-
-          <button type="button" id="legend-toggle-btn" onclick="toggleLegend()"
-            class="hidden w-full items-center justify-center gap-1 pt-1 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer">
-            <span id="legend-toggle-label">Mostra tutti</span>
-            <svg id="legend-toggle-chevron" class="size-3.5 transition-transform duration-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-          </button>
         </section>
 
         <!-- ANALYTICS CHARTS (FreeLLMAPI /analytics Style) -->
@@ -744,12 +761,13 @@
       unknown: 'bg-muted-foreground/40',
     };
 
-    const LEGEND_COLLAPSED_PX = 126;
+    const LEGEND_COLLAPSED_PX = 252;
 
     // ── Client State (preserved across 8s polling) ──
     let authToken = localStorage.getItem('fllm_console_token') || null;
     let activeTab = localStorage.getItem('fllm_console_tab') || 'overview';
     let analyticsRange = localStorage.getItem('fllm_console_range') || '24h';
+    let modelFilterMode = localStorage.getItem('fllm_console_model_filter') || 'all';
     let legendExpanded = false;
     let lastDbPayload = null;
 
@@ -791,14 +809,25 @@
     function setAnalyticsRange(range) {
       analyticsRange = range;
       localStorage.setItem('fllm_console_range', range);
-      document.querySelectorAll('.range-btn').forEach((btn) => {
-        const active = btn.dataset.range === range;
-        btn.className = 'range-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ' +
+      setAnalyticsRangeOnlyUi(range);
+      if (lastDbPayload?.tokenUsage) {
+        renderTokenUsage(lastDbPayload.tokenUsage);
+      }
+      fetchData();
+    }
+
+    function setModelFilter(mode) {
+      if (!['all', 'used', 'limited'].includes(mode)) mode = 'all';
+      modelFilterMode = mode;
+      localStorage.setItem('fllm_console_model_filter', mode);
+      document.querySelectorAll('.model-filter-btn').forEach((btn) => {
+        const active = btn.dataset.filter === mode;
+        btn.className = 'model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
       });
-      const lbl = document.getElementById('stat-range-label');
-      if (lbl) lbl.innerText = range;
-      fetchData();
+      if (lastDbPayload?.tokenUsage) {
+        renderTokenUsage(lastDbPayload.tokenUsage);
+      }
     }
 
     function shortProviderName(platform) {
@@ -920,6 +949,7 @@
       document.getElementById('user-display').innerText = email || 'Admin';
       switchTab(activeTab);
       setAnalyticsRangeOnlyUi(analyticsRange);
+      setModelFilter(modelFilterMode);
     }
 
     function setAnalyticsRangeOnlyUi(range) {
@@ -1067,14 +1097,15 @@
 
     function applyLegendHeight() {
       const wrap = document.getElementById('budget-legend-wrap');
-      const grid = document.getElementById('budget-legend-grid');
+      const table = document.getElementById('quota-model-table');
+      const tbody = document.getElementById('budget-legend-grid');
       const chevron = document.getElementById('legend-toggle-chevron');
       const label = document.getElementById('legend-toggle-label');
       const btn = document.getElementById('legend-toggle-btn');
-      if (!wrap || !grid || !btn) return;
+      if (!wrap || !table || !tbody || !btn) return;
 
-      const fullH = grid.scrollHeight;
-      const collapsible = fullH > LEGEND_COLLAPSED_PX + 2;
+      const fullH = table.scrollHeight + 2;
+      const collapsible = fullH > LEGEND_COLLAPSED_PX + 8;
       btn.classList.toggle('hidden', !collapsible);
       btn.classList.toggle('flex', collapsible);
 
@@ -1086,23 +1117,56 @@
 
       if (chevron) chevron.style.transform = legendExpanded ? 'rotate(180deg)' : 'rotate(0deg)';
       if (label) {
-        const count = grid.children.length;
+        const count = Number(tbody.dataset.count || tbody.children.length || 0);
         label.innerText = legendExpanded ? 'Mostra meno' : `Mostra tutti i modelli (${count})`;
       }
     }
 
+    function budgetKindBadgeHtml(kind) {
+      if (kind === 'monthly_real') {
+        return '<span class="rounded-4xl bg-secondary text-secondary-foreground px-1.5 py-0.5 text-[10px] font-medium">Mensile</span>';
+      }
+      if (kind === 'daily_projected') {
+        return '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Proiezione teorica TPD × 30 (non cumulabile)">TPD ×30</span>';
+      }
+      if (kind === 'catalog_est') {
+        return '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Stima indicativa del catalogo senza TPD fisso">Stima</span>';
+      }
+      return '';
+    }
+
     function renderTokenUsage(tokenUsage) {
+      const titleEl = document.getElementById('quota-section-title');
+      const modeBadgeEl = document.getElementById('quota-mode-badge');
       const headerEl = document.getElementById('budget-header-summary');
       const barEl = document.getElementById('budget-stacked-bar');
       const provEl = document.getElementById('provider-quota-grid');
-      const legendGrid = document.getElementById('budget-legend-grid');
+      const theadEl = document.getElementById('quota-model-thead');
+      const tbodyEl = document.getElementById('budget-legend-grid');
+      const captionEl = document.getElementById('model-table-caption');
       const unpubEl = document.getElementById('budget-unpublished-note');
+
+      const isMonthlyView = analyticsRange === '30d';
+
+      if (titleEl) {
+        titleEl.innerText = isMonthlyView
+          ? 'Quote Mensili Ricalcolate (Pool Deduplicati)'
+          : 'Quote Operative di Oggi (RPD · TPD · Rate)';
+      }
+      if (modeBadgeEl) {
+        modeBadgeEl.innerText = isMonthlyView
+          ? 'Mese corrente (30d)'
+          : (analyticsRange === '7d' ? 'Quote: Oggi · Grafici: 7d' : 'Oggi · Live');
+      }
 
       if (!tokenUsage) {
         headerEl.innerText = 'Dati quote non disponibili';
         barEl.innerHTML = '';
+        barEl.classList.add('hidden');
         provEl.innerHTML = '<div class="text-xs text-muted-foreground py-2">Database non collegato o tabelle quote assenti.</div>';
-        legendGrid.innerHTML = '';
+        theadEl.innerHTML = '';
+        tbodyEl.innerHTML = '';
+        tbodyEl.dataset.count = '0';
         unpubEl.classList.add('hidden');
         applyLegendHeight();
         return;
@@ -1112,130 +1176,352 @@
       const pools = tokenUsage.pools || [];
       const providers = tokenUsage.providers || [];
       const models = tokenUsage.models || [];
+      const daily = tokenUsage.daily || {};
       const locale = navigator.language || 'it-IT';
       const numFmt = new Intl.NumberFormat(locale);
 
-      const totalBudget = Number(tokenUsage.totalBudget || 0);
-      const cappedUsed = pools.filter((p) => p.budget > 0).reduce((s, p) => s + Math.min(p.budget, p.used), 0);
-      const remaining = Math.max(0, totalBudget - cappedUsed);
-      const allModelsUsed = Number(tokenUsage.totalUsed || 0);
-      const remainingPct = totalBudget > 0 ? Math.round((remaining / totalBudget) * 100) + '%' : '0%';
-      const usedPct = totalBudget > 0 ? Math.min(100, (cappedUsed / totalBudget) * 100) : 0;
+      if (isMonthlyView) {
+        // ── 30d RECALCULATED MONTHLY VIEW ─────────────────────────────────────
+        const totalBudget = Number(tokenUsage.totalBudget || 0);
+        const cappedUsed = pools.filter((p) => p.budget > 0).reduce((s, p) => s + Math.min(p.budget, p.used), 0);
+        const remaining = Math.max(0, totalBudget - cappedUsed);
+        const allModelsUsed = Number(tokenUsage.totalUsed || 0);
+        const remainingPct = totalBudget > 0 ? Math.round((remaining / totalBudget) * 100) + '%' : '0%';
+        const usedPct = totalBudget > 0 ? Math.min(100, (cappedUsed / totalBudget) * 100) : 0;
 
-      // Header summary
-      if (totalBudget > 0) {
-        let html = `<span class="text-foreground font-medium">${formatTokens(remaining)}</span> rimanenti` +
-          `<span class="mx-1.5">·</span>${remainingPct} di ${formatTokens(totalBudget)}`;
-        if (allModelsUsed > 0) {
-          html += `<span class="mx-1.5">·</span><span class="cursor-help underline decoration-dotted underline-offset-2" title="Usati tra tutti i modelli (anche senza quota fissa): ${formatTokens(allModelsUsed)}">` +
-            `<span class="text-foreground font-medium">${formatTokens(cappedUsed)}</span> usati</span>`;
+        if (totalBudget > 0) {
+          let html = `<span class="text-foreground font-medium">${formatTokens(remaining)}</span> rimanenti` +
+            `<span class="mx-1.5">·</span>${remainingPct} di ${formatTokens(totalBudget)} (deduplicato)`;
+          if (allModelsUsed > 0) {
+            html += `<span class="mx-1.5">·</span><span class="cursor-help underline decoration-dotted underline-offset-2" title="Usati nel mese tra tutti i modelli (anche free · ∞): ${formatTokens(allModelsUsed)}">` +
+              `<span class="text-foreground font-medium">${formatTokens(cappedUsed)}</span> usati</span>`;
+          }
+          headerEl.innerHTML = html;
+        } else {
+          headerEl.innerHTML = allModelsUsed > 0
+            ? `<span class="text-foreground font-medium">${formatTokens(allModelsUsed)}</span> usati questo mese · nessun pool mensile fisso`
+            : 'Nessun budget mensile pubblicato nei modelli attivi';
         }
-        headerEl.innerHTML = html;
-      } else {
-        headerEl.innerHTML = allModelsUsed > 0
-          ? `<span class="text-foreground font-medium">${formatTokens(allModelsUsed)}</span> usati questo mese · pool senza limite fisso`
-          : 'Nessun budget mensile pubblicato nei modelli attivi';
-      }
 
-      // Stacked Bar (pool-deduplicated)
-      if (totalBudget > 0) {
-        const poolBars = pools
-          .filter((p) => p.budget > 0)
-          .map((p) => {
-            const pRem = Math.max(0, p.budget - p.used);
-            const pct = (pRem / totalBudget) * 100;
-            if (pct <= 0) return '';
+        if (totalBudget > 0) {
+          barEl.classList.remove('hidden');
+          const poolBars = pools
+            .filter((p) => p.budget > 0)
+            .map((p) => {
+              const pRem = Math.max(0, p.budget - p.used);
+              const pct = (pRem / totalBudget) * 100;
+              if (pct <= 0) return '';
+              const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+              return `<div title="${escapeHtml(shortProviderName(p.platform))} (${escapeHtml(p.poolKey)}): ${formatTokens(pRem)} rimanenti, ${formatTokens(p.used)} usati nel mese" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
+            })
+            .join('');
+          const usedSegment = cappedUsed > 0
+            ? `<div title="${formatTokens(cappedUsed)} usati nel mese" class="bg-muted-foreground/30" style="width:${usedPct.toFixed(3)}%"></div>`
+            : '';
+          barEl.innerHTML = poolBars + usedSegment;
+        } else {
+          barEl.classList.add('hidden');
+          barEl.innerHTML = '';
+        }
+
+        if (providers.length === 0) {
+          provEl.innerHTML = '<div class="text-xs text-muted-foreground py-2">Nessun provider attivo nel profilo corrente.</div>';
+        } else {
+          const sortedMonthly = providers.slice().sort(
+            (a, b) => b.budget - a.budget || b.allUsed - a.allUsed || a.platform.localeCompare(b.platform),
+          );
+          provEl.innerHTML = sortedMonthly.map((p) => {
             const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
-            return `<div title="${escapeHtml(shortProviderName(p.platform))} (${escapeHtml(p.poolKey)}): ${formatTokens(pRem)} rimanenti, ${formatTokens(p.used)} usati" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
-          })
-          .join('');
-        const usedSegment = cappedUsed > 0
-          ? `<div title="${formatTokens(cappedUsed)} usati" class="bg-muted-foreground/30" style="width:${usedPct.toFixed(3)}%"></div>`
-          : '';
-        barEl.innerHTML = poolBars + usedSegment;
-      } else {
-        barEl.innerHTML = '';
-      }
+            const refresh = formatRefreshLabel(p.monthlyResetCadence || 'monthly', p.monthlyResetAt, nowMs, false);
+            const cdCount = Number(p.activeCooldowns || 0);
+            const healthyKeys = Number(p.healthyKeys || 0);
+            const totalKeys = Number(p.totalKeys || 0);
+            const keyDot = cdCount > 0 ? 'bg-amber-500' : (healthyKeys > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40');
+            const kindBadge = budgetKindBadgeHtml(p.monthlyBudgetKind);
 
-      // Provider Quota Cards + Active Cooldown Cross-Reference
-      if (providers.length === 0) {
-        provEl.innerHTML = '<div class="text-xs text-muted-foreground py-2">Nessun provider attivo nel profilo corrente.</div>';
-      } else {
-        provEl.innerHTML = providers.map((p) => {
-          const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
-          const refresh = formatRefreshLabel(p.resetCadence, p.resetAt, nowMs, false);
-          const cdCount = Number(p.activeCooldowns || 0);
-          const healthyKeys = Number(p.healthyKeys || 0);
-          const totalKeys = Number(p.totalKeys || 0);
-          const keyDot = cdCount > 0 ? 'bg-amber-500' : (healthyKeys > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40');
-          const tooltipTitle = `${shortProviderName(p.platform)} · ${p.isSharedPool ? 'pool condiviso account' : 'quota per modello'}${refresh ? ' · ' + refresh.title : ''}`;
+            const budgetHtml = p.budget > 0
+              ? `<span><span class="font-mono text-foreground">${formatTokens(p.remaining)}</span><span class="mx-0.5">/</span><span class="font-mono">${formatTokens(p.budget)}</span></span>`
+              : `<span class="font-mono text-foreground">free · ∞</span>`;
+            const usedHtml = p.allUsed > 0
+              ? `<span class="font-mono shrink-0">${formatTokens(p.allUsed)} usati</span>`
+              : `<span class="text-[10px] shrink-0">0 usati</span>`;
+            const cooldownBadge = cdCount > 0
+              ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
+              : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
 
-          const budgetHtml = p.budget > 0
-            ? `<span><span class="font-mono text-foreground">${formatTokens(p.remaining)}</span><span class="mx-0.5">/</span><span class="font-mono">${formatTokens(p.budget)}</span></span>`
-            : `<span class="font-mono text-foreground">free · ∞</span>`;
-
-          const rpdHtml = (p.rpdLimit != null && p.rpdLimit > 0)
-            ? `<span class="font-mono shrink-0" title="${numFmt.format(p.rpdUsed)} / ${numFmt.format(p.rpdLimit)} richieste/giorno">${numFmt.format(p.rpdUsed)}/${numFmt.format(p.rpdLimit)}/d</span>`
-            : (p.rpdUsed > 0 ? `<span class="font-mono shrink-0">${numFmt.format(p.rpdUsed)} req/d</span>` : '');
-
-          const cooldownBadge = cdCount > 0
-            ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
-            : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
-
-          return `
-            <div class="flex flex-col gap-1.5 rounded-2xl border bg-background/50 px-3 py-2.5 text-xs tabular-nums" title="${escapeHtml(tooltipTitle)}">
-              <div class="flex items-center justify-between gap-2 min-w-0">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-                  <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
-                  <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
+            return `
+              <div class="flex flex-col gap-1.5 rounded-2xl border bg-background/50 px-3 py-2.5 text-xs tabular-nums" title="${escapeHtml(shortProviderName(p.platform))} · ${p.isSharedPool ? 'pool condiviso account' : 'somma per modello'}">
+                <div class="flex items-center justify-between gap-2 min-w-0">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                    <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
+                    <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
+                  </div>
+                  ${refresh ? `
+                    <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground shrink-0" title="Reset mensile: ${escapeHtml(refresh.title)}">
+                      <svg class="size-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                      ${escapeHtml(refresh.text)}
+                    </span>` : ''}
                 </div>
-                ${refresh ? `
-                  <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground shrink-0" title="Prossimo refresh: ${escapeHtml(refresh.title)}">
-                    <svg class="size-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-                    ${escapeHtml(refresh.text)}
-                  </span>` : ''}
+                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <div class="flex items-center gap-1.5 min-w-0">${budgetHtml}${kindBadge}</div>
+                  ${usedHtml}
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
+                  <span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full ${keyDot}"></span>${healthyKeys}/${totalKeys} chiavi</span>
+                  ${cooldownBadge}
+                </div>
               </div>
-              <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                ${budgetHtml}
-                ${rpdHtml}
-              </div>
-              <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
-                <span class="inline-flex items-center gap-1.5">
-                  <span class="size-1.5 rounded-full ${keyDot}"></span>
-                  ${healthyKeys}/${totalKeys} chiavi
-                </span>
-                ${cooldownBadge}
-              </div>
-            </div>
-          `;
-        }).join('');
-      }
+            `;
+          }).join('');
+        }
 
-      // Flat Model Legend (with compact refresh badges)
-      const quotedModels = models.filter((m) => m.budget > 0);
-      const unpublishedCount = models.length - quotedModels.length;
+        // Monthly Model Table (recalculated, alias & shared pool aware)
+        let filtered = models.slice();
+        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.used || 0) > 0);
+        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => m.budget > 0 && !m.isAliasDuplicate);
 
-      legendGrid.innerHTML = quotedModels.map((m) => {
-        const rem = Math.max(0, m.budget - (m.used || 0));
-        const color = PLATFORM_COLORS[m.platform] || '#94a3b8';
-        const refresh = formatRefreshLabel(m.resetCadence, m.resetAt, nowMs, true);
-        return `
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-            <span class="truncate" title="${escapeHtml(m.displayName)} (${escapeHtml(m.platform)})">${escapeHtml(m.displayName)}</span>
-            <span class="flex-1"></span>
-            ${refresh ? `<span class="text-[11px] text-muted-foreground/75 shrink-0" title="Refresh: ${escapeHtml(refresh.title)}">↻ ${escapeHtml(refresh.text)}</span>` : ''}
-            <span class="font-mono text-muted-foreground shrink-0">${formatTokens(rem)}<span class="mx-0.5">/</span>${formatTokens(m.budget)}</span>
-          </div>
+        if (captionEl) captionEl.innerText = `Modelli Mensili (${filtered.length})`;
+        theadEl.innerHTML = `
+          <tr>
+            <th class="py-2 pl-3 pr-2">Modello</th>
+            <th class="py-2 px-2">Usati Mese</th>
+            <th class="py-2 px-2">Budget Mese</th>
+            <th class="py-2 px-2">Origine Limite</th>
+            <th class="py-2 pl-2 pr-3 text-right">Reset</th>
+          </tr>
         `;
-      }).join('');
 
-      if (unpublishedCount > 0) {
-        unpubEl.classList.remove('hidden');
-        unpubEl.innerText = `+ ${unpublishedCount} modell${unpublishedCount === 1 ? 'o' : 'i'} senza quota mensile numerica pubblicata (free · ∞ / rate limit dinamico)`;
+        if (filtered.length === 0) {
+          tbodyEl.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro.</td></tr>';
+        } else {
+          tbodyEl.innerHTML = filtered.map((m) => {
+            const color = PLATFORM_COLORS[m.platform] || '#94a3b8';
+            const used = Number(m.used || 0);
+            const budget = Number(m.budget || 0);
+            const rem = Math.max(0, budget - used);
+            const remPct = budget > 0 ? Math.max(0, Math.min(100, (rem / budget) * 100)) : 0;
+            const mRefresh = formatRefreshLabel(m.monthlyResetCadence || 'monthly', m.monthlyResetAt, nowMs, true);
+            const aliasTag = m.isAliasDuplicate
+              ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Alias -latest già contato nel modello principale (escluso dal totale)">alias dedup</span>'
+              : (m.isSharedPool ? '<span class="rounded-4xl bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Condivide lo stesso pool del provider">pool</span>' : '');
+            const budgetCell = budget > 0
+              ? `<div class="flex items-center gap-2 ${m.isAliasDuplicate ? 'opacity-55' : ''}">
+                   <span class="font-mono ${m.isAliasDuplicate ? 'line-through text-muted-foreground' : 'text-foreground'}">${formatTokens(rem)}/${formatTokens(budget)}</span>
+                   <div class="hidden sm:block w-14 h-1.5 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full" style="width:${remPct.toFixed(0)}%;background-color:${color}"></div></div>
+                 </div>`
+              : '<span class="font-mono text-muted-foreground">free · ∞</span>';
+            const kindCell = m.isAliasDuplicate
+              ? '<span class="text-[10px] text-muted-foreground">Escluso (alias)</span>'
+              : (budgetKindBadgeHtml(m.monthlyBudgetKind) || '<span class="text-[10px] text-muted-foreground">Non pubbl.</span>');
+            return `
+              <tr class="hover:bg-muted/40 transition-colors">
+                <td class="py-2 pl-3 pr-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                    <span class="font-medium truncate max-w-[200px]" title="${escapeHtml(m.displayName)}">${escapeHtml(m.displayName)}</span>
+                    <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
+                    ${aliasTag}
+                  </div>
+                </td>
+                <td class="py-2 px-2 font-mono text-muted-foreground">${used > 0 ? formatTokens(used) : '0'}</td>
+                <td class="py-2 px-2">${budgetCell}</td>
+                <td class="py-2 px-2">${kindCell}</td>
+                <td class="py-2 pl-2 pr-3 text-right font-mono text-muted-foreground">${mRefresh ? `↻ ${escapeHtml(mRefresh.text)}` : '—'}</td>
+              </tr>
+            `;
+          }).join('');
+        }
+        tbodyEl.dataset.count = String(filtered.length);
+        const unpubCount = models.filter((m) => m.budget <= 0).length;
+        unpubEl.classList.toggle('hidden', unpubCount === 0);
+        if (unpubCount > 0) {
+          unpubEl.innerText = `+ ${unpubCount} modell${unpubCount === 1 ? 'o' : 'i'} senza budget mensile numerico pubblicato nel catalogo (free · ∞)`;
+        }
       } else {
-        unpubEl.classList.add('hidden');
+        // ── 24h / 7d OPERATIONAL DAILY VIEW (RPD / TPD / RPM / TPM) ──────────────
+        const totalRpdLimit = Number(daily.totalRpdLimit || 0);
+        const totalRpdUsedCapped = Number(daily.totalRpdUsedCapped || 0);
+        const totalRpdUsedAll = Number(daily.totalRpdUsedAll || 0);
+        const totalRpdRemaining = Number(daily.totalRpdRemaining || 0);
+        const totalTpdLimit = Number(daily.totalTpdLimit || 0);
+        const totalTpdUsedAll = Number(daily.totalTpdUsedAll || 0);
+
+        if (totalRpdLimit > 0) {
+          const rpdRemPct = Math.round((totalRpdRemaining / totalRpdLimit) * 100);
+          let html = `<span class="text-foreground font-medium">${numFmt.format(totalRpdRemaining)}</span> req rimanenti` +
+            `<span class="mx-1.5">·</span>${rpdRemPct}% di ${numFmt.format(totalRpdLimit)} RPD` +
+            `<span class="mx-1.5">·</span><span class="cursor-help underline decoration-dotted underline-offset-2" title="Richieste totali oggi (inclusi modelli senza limite RPD): ${numFmt.format(totalRpdUsedAll)}">` +
+            `<span class="text-foreground font-medium">${numFmt.format(totalRpdUsedCapped)}</span> usate</span>`;
+          if (totalTpdUsedAll > 0 || totalTpdLimit > 0) {
+            html += `<span class="mx-1.5">·</span><span class="text-foreground font-medium">${formatTokens(totalTpdUsedAll)}</span>` +
+              (totalTpdLimit > 0 ? ` / ${formatTokens(totalTpdLimit)} TPD` : ' tok oggi');
+          }
+          headerEl.innerHTML = html;
+        } else {
+          headerEl.innerHTML = (totalRpdUsedAll > 0 || totalTpdUsedAll > 0)
+            ? `<span class="text-foreground font-medium">${numFmt.format(totalRpdUsedAll)}</span> req oggi · <span class="text-foreground font-medium">${formatTokens(totalTpdUsedAll)}</span> tok oggi`
+            : 'Nessun limite RPD pubblicato · in attesa di traffico oggi';
+        }
+
+        // Stacked RPD Bar across providers with RPD limit
+        if (totalRpdLimit > 0) {
+          barEl.classList.remove('hidden');
+          const usedPct = Math.min(100, (totalRpdUsedCapped / totalRpdLimit) * 100);
+          const rpdBars = providers
+            .filter((p) => p.rpdLimit != null && p.rpdLimit > 0)
+            .map((p) => {
+              const rem = Math.max(0, p.rpdLimit - p.rpdUsed);
+              const pct = (rem / totalRpdLimit) * 100;
+              if (pct <= 0) return '';
+              const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+              return `<div title="${escapeHtml(shortProviderName(p.platform))}: ${numFmt.format(rem)}/${numFmt.format(p.rpdLimit)} RPD rimanenti oggi" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
+            })
+            .join('');
+          const usedSeg = totalRpdUsedCapped > 0
+            ? `<div title="${numFmt.format(totalRpdUsedCapped)} richieste usate oggi" class="bg-muted-foreground/30" style="width:${usedPct.toFixed(3)}%"></div>`
+            : '';
+          barEl.innerHTML = rpdBars + usedSeg;
+        } else {
+          barEl.classList.add('hidden');
+          barEl.innerHTML = '';
+        }
+
+        // Daily Provider Cards (Real RPD + Real TPD + Reset + Keys + Cooldowns)
+        if (providers.length === 0) {
+          provEl.innerHTML = '<div class="text-xs text-muted-foreground py-2">Nessun provider attivo nel profilo corrente.</div>';
+        } else {
+          provEl.innerHTML = providers.map((p) => {
+            const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+            const refresh = formatRefreshLabel(p.resetCadence, p.resetAt, nowMs, false);
+            const cdCount = Number(p.activeCooldowns || 0);
+            const healthyKeys = Number(p.healthyKeys || 0);
+            const totalKeys = Number(p.totalKeys || 0);
+            const keyDot = cdCount > 0 ? 'bg-amber-500' : (healthyKeys > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40');
+
+            const rpdHtml = (p.rpdLimit != null && p.rpdLimit > 0)
+              ? `<span title="Richieste oggi vs limite RPD deduplicato"><span class="font-mono text-foreground">${numFmt.format(p.rpdUsed)}</span><span class="mx-0.5">/</span><span class="font-mono">${numFmt.format(p.rpdLimit)}</span> RPD</span>`
+              : `<span class="font-mono text-foreground">${numFmt.format(p.rpdUsed)} req <span class="text-muted-foreground font-normal">· RPD ∞</span></span>`;
+
+            let tpdHtml;
+            if (p.tpdLimit != null && p.tpdLimit > 0) {
+              tpdHtml = `<span class="font-mono shrink-0" title="Token oggi vs limite TPD giornaliero reale">${formatTokens(p.tpdUsed)}/${formatTokens(p.tpdLimit)} TPD</span>`;
+            } else if (p.monthlyBudgetKind === 'monthly_real' && p.budget > 0) {
+              tpdHtml = `<span class="font-mono shrink-0" title="Provider con quota mensile (${formatTokens(p.budget)}/mese)">${p.tpdUsed > 0 ? formatTokens(p.tpdUsed) + ' oggi · ' : ''}${formatTokens(p.budget)}/mo</span>`;
+            } else {
+              tpdHtml = `<span class="font-mono shrink-0 text-muted-foreground/80" title="Limite TPD giornaliero non dichiarato nel DB">${p.tpdUsed > 0 ? formatTokens(p.tpdUsed) + ' tok' : 'TPD N/D'}</span>`;
+            }
+
+            const rpdBarPct = (p.rpdLimit != null && p.rpdLimit > 0)
+              ? Math.max(0, Math.min(100, (p.rpdUsed / p.rpdLimit) * 100))
+              : null;
+
+            const cooldownBadge = cdCount > 0
+              ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
+              : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
+
+            return `
+              <div class="flex flex-col gap-1.5 rounded-2xl border bg-background/50 px-3 py-2.5 text-xs tabular-nums" title="${escapeHtml(shortProviderName(p.platform))} · ${p.isSharedPool ? 'pool condiviso account' : 'quota per modello'}${refresh ? ' · ' + refresh.title : ''}">
+                <div class="flex items-center justify-between gap-2 min-w-0">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                    <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
+                    <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
+                  </div>
+                  ${refresh ? `
+                    <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground shrink-0" title="Prossimo refresh: ${escapeHtml(refresh.title)}">
+                      <svg class="size-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                      ${escapeHtml(refresh.text)}
+                    </span>` : ''}
+                </div>
+                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  ${rpdHtml}
+                  ${tpdHtml}
+                </div>
+                ${rpdBarPct !== null ? `
+                  <div class="h-1 w-full rounded-full bg-muted overflow-hidden">
+                    <div class="h-full rounded-full transition-all duration-300" style="width:${rpdBarPct.toFixed(1)}%;background-color:${rpdBarPct >= 90 ? 'var(--destructive)' : color}"></div>
+                  </div>` : ''}
+                <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
+                  <span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full ${keyDot}"></span>${healthyKeys}/${totalKeys} chiavi</span>
+                  ${cooldownBadge}
+                </div>
+              </div>
+            `;
+          }).join('');
+        }
+
+        // Daily Operational Model Table (RPD + TPD + RPM/TPM per key + Daily Reset)
+        let filtered = models.slice();
+        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.rpdUsed || 0) > 0 || (m.tpdUsed || 0) > 0);
+        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => (m.scaledRpdLimit || 0) > 0 || (m.scaledTpdLimit || 0) > 0);
+
+        if (captionEl) captionEl.innerText = `Modelli Operativi Oggi (${filtered.length})`;
+        theadEl.innerHTML = `
+          <tr>
+            <th class="py-2 pl-3 pr-2">Modello</th>
+            <th class="py-2 px-2">RPD Oggi</th>
+            <th class="py-2 px-2">TPD Oggi</th>
+            <th class="py-2 px-2">Rate / Chiave</th>
+            <th class="py-2 pl-2 pr-3 text-right">Reset</th>
+          </tr>
+        `;
+
+        if (filtered.length === 0) {
+          tbodyEl.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro selezionato.</td></tr>';
+        } else {
+          tbodyEl.innerHTML = filtered.map((m) => {
+            const color = PLATFORM_COLORS[m.platform] || '#94a3b8';
+            const refresh = formatRefreshLabel(m.resetCadence, m.resetAt, nowMs, true);
+            const aliasTag = m.isAliasDuplicate
+              ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Alias -latest: condivide la quota del fratello attivo">alias</span>'
+              : '';
+
+            const rpdCell = m.scaledRpdLimit != null && m.scaledRpdLimit > 0
+              ? (() => {
+                  const pct = Math.min(100, (m.rpdUsed / m.scaledRpdLimit) * 100);
+                  return `<div class="flex items-center gap-2 ${m.isAliasDuplicate ? 'opacity-55' : ''}">
+                    <span class="font-mono"><span class="text-foreground">${numFmt.format(m.rpdUsed)}</span><span class="text-muted-foreground">/${numFmt.format(m.scaledRpdLimit)}</span></span>
+                    <div class="hidden sm:block w-12 h-1.5 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background-color:${pct >= 90 ? 'var(--destructive)' : color}"></div></div>
+                  </div>`;
+                })()
+              : `<span class="font-mono text-muted-foreground">${m.rpdUsed > 0 ? numFmt.format(m.rpdUsed) + ' req' : '—'}</span>`;
+
+            const tpdCell = m.scaledTpdLimit != null && m.scaledTpdLimit > 0
+              ? `<span class="font-mono"><span class="text-foreground">${formatTokens(m.tpdUsed)}</span><span class="text-muted-foreground">/${formatTokens(m.scaledTpdLimit)}</span></span>`
+              : `<span class="font-mono text-muted-foreground">${m.tpdUsed > 0 ? formatTokens(m.tpdUsed) + ' · N/D' : 'N/D'}</span>`;
+
+            const rateParts = [];
+            if (m.rpmLimit != null && m.rpmLimit > 0) rateParts.push(`${m.rpmLimit} RPM`);
+            if (m.tpmLimit != null && m.tpmLimit > 0) rateParts.push(`${formatTokens(m.tpmLimit)} TPM`);
+            const rateCell = rateParts.length > 0
+              ? `<span class="font-mono text-muted-foreground">${rateParts.join(' · ')}</span>`
+              : '<span class="text-muted-foreground">—</span>';
+
+            return `
+              <tr class="hover:bg-muted/40 transition-colors">
+                <td class="py-2 pl-3 pr-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                    <span class="font-medium truncate max-w-[200px]" title="${escapeHtml(m.displayName)} (${m.activeKeys} chiavi)">${escapeHtml(m.displayName)}</span>
+                    <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
+                    ${aliasTag}
+                  </div>
+                </td>
+                <td class="py-2 px-2">${rpdCell}</td>
+                <td class="py-2 px-2">${tpdCell}</td>
+                <td class="py-2 px-2">${rateCell}</td>
+                <td class="py-2 pl-2 pr-3 text-right font-mono text-muted-foreground">${refresh ? `↻ ${escapeHtml(refresh.text)}` : '—'}</td>
+              </tr>
+            `;
+          }).join('');
+        }
+        tbodyEl.dataset.count = String(filtered.length);
+        const noTpdCount = models.filter((m) => !m.scaledTpdLimit && !m.scaledRpdLimit).length;
+        unpubEl.classList.toggle('hidden', noTpdCount === 0);
+        if (noTpdCount > 0) {
+          unpubEl.innerText = `${noTpdCount} modell${noTpdCount === 1 ? 'o' : 'i'} senza limiti RPD/TPD fissi nel database (rate limit dinamico / crediti).`;
+        }
       }
 
       requestAnimationFrame(applyLegendHeight);
