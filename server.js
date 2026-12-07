@@ -265,10 +265,11 @@ function parseBudget(s) {
   return perDay ? tokens * 30 : tokens;
 }
 
-function effectiveMonthlyBudget(m) {
-  const fromLabel = parseBudget(m.monthly_token_budget ?? '');
-  if (fromLabel > 0) return fromLabel;
-  if (m.tpd_limit != null && m.tpd_limit > 0) return m.tpd_limit * 30;
+function effectiveMonthlyBudget(m, daysInMonth = 30) {
+  if (m.tpd_limit != null && m.tpd_limit > 0) return Number(m.tpd_limit) * daysInMonth;
+  const { tokens, perDay } = parseBudgetParts(m.monthly_token_budget ?? '');
+  if (perDay && tokens > 0) return tokens * daysInMonth;
+  if (tokens > 0) return tokens;
   return 0;
 }
 
@@ -276,6 +277,17 @@ function effectiveDailyBudget(m) {
   if (m.tpd_limit != null && m.tpd_limit > 0) return Number(m.tpd_limit);
   const { tokens, perDay } = parseBudgetParts(m.monthly_token_budget ?? '');
   return perDay ? tokens : 0;
+}
+
+function parseOverriddenFields(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    return Object.keys(parsed).filter((k) => k !== 'catalogDefaults');
+  } catch {
+    return [];
+  }
 }
 
 const MONTHLY_POOL_PLATFORMS = new Set([
@@ -287,8 +299,8 @@ const MONTHLY_POOL_PLATFORMS = new Set([
 function resolveMonthlyBudgetKind(m, resolvedBudget, cadence) {
   if (!resolvedBudget || resolvedBudget <= 0) return 'none';
   if (m.platform === 'custom' && (!m.tpd_limit || m.tpd_limit <= 0)) return 'monthly_real';
-  const { tokens, perDay } = parseBudgetParts(m.monthly_token_budget ?? '');
-  if (perDay || (tokens === 0 && m.tpd_limit != null && m.tpd_limit > 0)) return 'daily_projected';
+  const { perDay } = parseBudgetParts(m.monthly_token_budget ?? '');
+  if (perDay || (m.tpd_limit != null && m.tpd_limit > 0)) return 'daily_projected';
   const label = String(m.monthly_token_budget ?? '').toLowerCase();
   const explicitMonthly = /\b(?:per\s*)?(?:mo|month|monthly)\b/.test(label);
   if (explicitMonthly || MONTHLY_POOL_PLATFORMS.has(m.platform) || cadence === 'monthly' || cadence === 'credits') {
@@ -466,11 +478,36 @@ function computeTokenUsage(db, now, context = {}) {
     rateLimitedKeysByPlatform = new Map(),
   } = context;
 
+  const dNow = new Date(now);
+  const daysInMonth = new Date(Date.UTC(dNow.getUTCFullYear(), dNow.getUTCMonth() + 1, 0)).getUTCDate();
+  const dayOfMonth = dNow.getUTCDate();
+  const remainingFutureDays = Math.max(0, daysInMonth - dayOfMonth);
+
   const empty = {
     totalBudget: 0,
+    totalRemaining: 0,
+    totalExpired: 0,
     totalUsed: 0,
     cappedUsed: 0,
     monthlyResetAt: nextMonthUtcIso(now),
+    calendar: {
+      year: dNow.getUTCFullYear(),
+      month: dNow.getUTCMonth() + 1,
+      dayOfMonth,
+      daysInMonth,
+      remainingFutureDays,
+      remainingDaysInclusive: 1 + remainingFutureDays,
+    },
+    daily: {
+      totalRpdLimit: 0,
+      totalRpdUsedCapped: 0,
+      totalRpdUsedAll: 0,
+      totalRpdRemaining: 0,
+      totalTpdLimit: 0,
+      totalTpdUsedCapped: 0,
+      totalTpdUsedAll: 0,
+      totalTpdRemaining: 0,
+    },
     models: [],
     pools: [],
     providers: [],
@@ -506,6 +543,7 @@ function computeTokenUsage(db, now, context = {}) {
   const selTpm = modelCols.has('tpm_limit') ? 'm.tpm_limit' : 'NULL AS tpm_limit';
   const selTpd = modelCols.has('tpd_limit') ? 'm.tpd_limit' : 'NULL AS tpd_limit';
   const selScope = modelCols.has('endpoint_scope') ? "COALESCE(m.endpoint_scope, '') AS endpoint_scope" : "'' AS endpoint_scope";
+  const selOverrides = modelCols.has('overrides_json') ? "COALESCE(m.overrides_json, '{}') AS overrides_json" : "'{}' AS overrides_json";
   const whereEnabled = modelCols.has('enabled') ? 'm.enabled = 1' : '1 = 1';
   const orderIntel = modelCols.has('intelligence_rank') ? 'm.intelligence_rank ASC, ' : '';
 
@@ -514,7 +552,7 @@ function computeTokenUsage(db, now, context = {}) {
     if (hasActiveProfile) {
       rawModels = db.prepare(`
         SELECT m.id AS model_db_id, m.platform, m.model_id, ${selDisplay}, ${selBudget},
-               pm.priority, pm.enabled, ${selIntel}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}
+               pm.priority, pm.enabled, ${selIntel}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selOverrides}
         FROM profile_models pm
         JOIN models m ON m.id = pm.model_db_id
         WHERE pm.profile_id = ? AND ${whereEnabled}
@@ -523,7 +561,7 @@ function computeTokenUsage(db, now, context = {}) {
     } else {
       rawModels = db.prepare(`
         SELECT m.id AS model_db_id, m.platform, m.model_id, ${selDisplay}, ${selBudget},
-               fc.priority, fc.enabled, ${selIntel}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}
+               fc.priority, fc.enabled, ${selIntel}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selOverrides}
         FROM fallback_config fc
         JOIN models m ON m.id = fc.model_db_id
         WHERE ${whereEnabled}
@@ -591,7 +629,7 @@ function computeTokenUsage(db, now, context = {}) {
       : Math.max(1, keyCountMap.get(m.platform) ?? 1);
     return {
       m,
-      budget: effectiveMonthlyBudget(m) * keys,
+      budget: effectiveMonthlyBudget(m, daysInMonth) * keys,
     };
   });
 
@@ -653,7 +691,6 @@ function computeTokenUsage(db, now, context = {}) {
   } catch {}
 
   const ptStartMs = pacificMidnight(now, 0);
-  const dNow = new Date(now);
   const utcStartMs = Date.UTC(dNow.getUTCFullYear(), dNow.getUTCMonth(), dNow.getUTCDate());
   const fiveHoursAgo = now - TOKEN_USAGE_FIVE_HOUR_MS;
   const dayAgo = now - TOKEN_USAGE_DAY_MS;
@@ -741,6 +778,33 @@ function computeTokenUsage(db, now, context = {}) {
     const perKeyTpd = effectiveDailyBudget(m);
     const scaledTpdLimit = perKeyTpd > 0 ? perKeyTpd * keys : null;
     const scaledRpdLimit = (m.rpd_limit != null && m.rpd_limit > 0) ? m.rpd_limit * keys : null;
+    const rpdUsed = rpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
+    const tpdUsed = tpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
+    const monthlyUsed = usageByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
+    const monthlyBudgetKind = resolveMonthlyBudgetKind(m, resolvedBudget, resetCadence);
+    const overrideFields = parseOverriddenFields(m.overrides_json);
+    const isUserOverriddenLimit = overrideFields.some((f) =>
+      f === 'tpdLimit' || f === 'rpdLimit' || f === 'tpmLimit' || f === 'rpmLimit' || f === 'monthlyTokenBudget',
+    );
+
+    let monthlyRemaining = 0;
+    let monthlyExpired = 0;
+    if (resolvedBudget > 0) {
+      if (monthlyBudgetKind === 'daily_projected' && scaledTpdLimit != null && scaledTpdLimit > 0) {
+        monthlyRemaining = Math.max(0, scaledTpdLimit - tpdUsed) + (remainingFutureDays * scaledTpdLimit);
+        monthlyExpired = Math.max(0, resolvedBudget - monthlyRemaining - Math.min(resolvedBudget, monthlyUsed));
+      } else {
+        monthlyRemaining = Math.max(0, resolvedBudget - monthlyUsed);
+      }
+    }
+
+    const monthlyReqBudget = scaledRpdLimit != null ? scaledRpdLimit * daysInMonth : null;
+    const monthlyReqRemaining = scaledRpdLimit != null
+      ? Math.max(0, scaledRpdLimit - rpdUsed) + (remainingFutureDays * scaledRpdLimit)
+      : null;
+    const theoreticalDailyTokens = (scaledRpdLimit != null && m.tpm_limit != null && m.tpm_limit > 0)
+      ? scaledRpdLimit * m.tpm_limit
+      : null;
 
     return {
       modelDbId: m.model_db_id,
@@ -749,18 +813,26 @@ function computeTokenUsage(db, now, context = {}) {
       modelId: m.model_id,
       intelligenceRank: m.intelligence_rank,
       budget: resolvedBudget,
-      monthlyBudgetKind: resolveMonthlyBudgetKind(m, resolvedBudget, resetCadence),
-      used: usageByModel.get(`${m.platform}:${m.model_id}`) ?? 0,
+      monthlyRemaining,
+      monthlyExpired,
+      monthlyBudgetKind,
+      rawCatalogBudgetText: m.monthly_token_budget || '',
+      overrideFields,
+      isUserOverriddenLimit,
+      used: monthlyUsed,
       enabled: m.enabled === 1,
       activeKeys: keys,
       rpmLimit: m.rpm_limit ?? null,
       rpdLimit: m.rpd_limit ?? null,
       scaledRpdLimit,
-      rpdUsed: rpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0,
+      rpdUsed,
+      monthlyReqBudget,
+      monthlyReqRemaining,
       tpmLimit: m.tpm_limit ?? null,
+      theoreticalDailyTokens,
       tpdLimit: perKeyTpd > 0 ? perKeyTpd : null,
       scaledTpdLimit,
-      tpdUsed: tpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0,
+      tpdUsed,
       isAliasDuplicate,
       isSharedPool,
       resetAt,
@@ -783,7 +855,9 @@ function computeTokenUsage(db, now, context = {}) {
       existing.tpdUsed += mb.tpdUsed;
       existing.rpdLimit = Math.max(existing.rpdLimit ?? 0, mb.scaledRpdLimit ?? 0) || null;
       existing.modelCount += 1;
-      if (existing.monthlyBudgetKind !== 'monthly_real' && mb.monthlyBudgetKind === 'monthly_real') {
+      if (existing.monthlyBudgetKind !== 'daily_projected' && mb.monthlyBudgetKind === 'daily_projected') {
+        existing.monthlyBudgetKind = 'daily_projected';
+      } else if (existing.monthlyBudgetKind !== 'monthly_real' && mb.monthlyBudgetKind === 'monthly_real' && existing.monthlyBudgetKind !== 'daily_projected') {
         existing.monthlyBudgetKind = 'monthly_real';
       }
       if (mb.resetAt && (!existing.resetAt || mb.resetAt < existing.resetAt)) {
@@ -795,6 +869,8 @@ function computeTokenUsage(db, now, context = {}) {
         poolKey,
         platform: mb.platform,
         budget: mb.budget,
+        remaining: 0,
+        expired: 0,
         monthlyBudgetKind: mb.monthlyBudgetKind,
         used: mb.used,
         tpdLimit: mb.scaledTpdLimit ?? null,
@@ -806,6 +882,18 @@ function computeTokenUsage(db, now, context = {}) {
         monthlyResetAt: mb.monthlyResetAt,
         monthlyResetCadence: mb.monthlyResetCadence,
       });
+    }
+  }
+  for (const p of poolMap.values()) {
+    if (p.budget <= 0) {
+      p.remaining = 0;
+      p.expired = 0;
+    } else if (p.monthlyBudgetKind === 'daily_projected' && p.tpdLimit != null && p.tpdLimit > 0) {
+      p.remaining = Math.max(0, p.tpdLimit - p.tpdUsed) + (remainingFutureDays * p.tpdLimit);
+      p.expired = Math.max(0, p.budget - p.remaining - Math.min(p.budget, p.used));
+    } else {
+      p.remaining = Math.max(0, p.budget - p.used);
+      p.expired = 0;
     }
   }
   const pools = [...poolMap.values()].sort(
@@ -820,6 +908,8 @@ function computeTokenUsage(db, now, context = {}) {
     if (existing) {
       existing.budget += p.budget;
       existing.used += poolCappedUsed;
+      existing.remaining += p.remaining;
+      existing.expired += p.expired;
       if (p.tpdLimit != null && p.tpdLimit > 0) {
         existing.tpdLimit = (existing.tpdLimit ?? 0) + p.tpdLimit;
       }
@@ -827,6 +917,8 @@ function computeTokenUsage(db, now, context = {}) {
         existing.monthlyBudgetKind = p.monthlyBudgetKind;
       } else if (existing.monthlyBudgetKind !== 'monthly_real' && p.monthlyBudgetKind === 'monthly_real') {
         existing.monthlyBudgetKind = 'monthly_real';
+      } else if (existing.monthlyBudgetKind === 'catalog_est' && p.monthlyBudgetKind === 'daily_projected') {
+        existing.monthlyBudgetKind = 'daily_projected';
       }
       if (p.resetAt && (!existing.resetAt || p.resetAt < existing.resetAt || (p.resetCadence === 'live_header' && existing.resetCadence !== 'live_header'))) {
         existing.resetAt = p.resetAt;
@@ -839,17 +931,21 @@ function computeTokenUsage(db, now, context = {}) {
         monthlyBudgetKind: p.monthlyBudgetKind,
         used: poolCappedUsed,
         allUsed: 0,
-        remaining: 0,
+        remaining: p.remaining,
+        expired: p.expired,
         modelCount: 0,
         unpublishedCount: 0,
         rpdUsed: rpdUsedByPlatform.get(p.platform) ?? 0,
         rpdLimit: null,
         rpdRemaining: null,
+        monthlyReqBudget: null,
+        monthlyReqRemaining: null,
         tpdUsed: tpdUsedByPlatform.get(p.platform) ?? 0,
         tpdLimit: p.tpdLimit ?? null,
         tpdRemaining: null,
         rpmMax: null,
         tpmMax: null,
+        hasUserOverrides: false,
         resetAt: p.resetAt,
         resetCadence: p.resetCadence,
         monthlyResetAt: p.monthlyResetAt,
@@ -870,6 +966,7 @@ function computeTokenUsage(db, now, context = {}) {
     summary.modelCount += 1;
     summary.allUsed += mb.used;
     if (mb.budget <= 0) summary.unpublishedCount += 1;
+    if (mb.isUserOverriddenLimit) summary.hasUserOverrides = true;
     if (mb.rpmLimit != null && mb.rpmLimit > 0) {
       summary.rpmMax = Math.max(summary.rpmMax ?? 0, mb.rpmLimit);
     }
@@ -886,9 +983,12 @@ function computeTokenUsage(db, now, context = {}) {
   }
 
   for (const summary of providerMap.values()) {
-    summary.remaining = Math.max(0, summary.budget - summary.used);
     summary.rpdRemaining = summary.rpdLimit != null ? Math.max(0, summary.rpdLimit - summary.rpdUsed) : null;
     summary.tpdRemaining = summary.tpdLimit != null ? Math.max(0, summary.tpdLimit - summary.tpdUsed) : null;
+    if (summary.rpdLimit != null && summary.rpdLimit > 0) {
+      summary.monthlyReqBudget = summary.rpdLimit * daysInMonth;
+      summary.monthlyReqRemaining = Math.max(0, summary.rpdLimit - summary.rpdUsed) + (remainingFutureDays * summary.rpdLimit);
+    }
   }
 
   const providers = [...providerMap.values()].sort(
@@ -896,6 +996,8 @@ function computeTokenUsage(db, now, context = {}) {
   );
 
   const totalBudget = pools.reduce((s, p) => s + p.budget, 0);
+  const totalRemaining = pools.reduce((s, p) => s + p.remaining, 0);
+  const totalExpired = pools.reduce((s, p) => s + p.expired, 0);
   const totalUsed = modelBudgets.reduce((s, m) => s + m.used, 0);
   const cappedUsed = pools.filter((p) => p.budget > 0).reduce((s, p) => s + Math.min(p.budget, p.used), 0);
 
@@ -920,9 +1022,19 @@ function computeTokenUsage(db, now, context = {}) {
 
   return {
     totalBudget,
+    totalRemaining,
+    totalExpired,
     totalUsed,
     cappedUsed,
     monthlyResetAt: monthlyResetIso,
+    calendar: {
+      year: dNow.getUTCFullYear(),
+      month: dNow.getUTCMonth() + 1,
+      dayOfMonth,
+      daysInMonth,
+      remainingFutureDays,
+      remainingDaysInclusive: 1 + remainingFutureDays,
+    },
     daily: {
       totalRpdLimit,
       totalRpdUsedCapped,

@@ -1122,17 +1122,36 @@
       }
     }
 
-    function budgetKindBadgeHtml(kind) {
+    function budgetKindBadgeHtml(kind, hasOverride = false, daysInMonth = 30) {
       if (kind === 'monthly_real') {
         return '<span class="rounded-4xl bg-secondary text-secondary-foreground px-1.5 py-0.5 text-[10px] font-medium">Mensile</span>';
       }
       if (kind === 'daily_projected') {
-        return '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Proiezione teorica TPD × 30 (non cumulabile)">TPD ×30</span>';
+        const label = hasOverride ? `Utente · TPD ×${daysInMonth}` : `TPD ×${daysInMonth}`;
+        return `<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Capacità residua reale fino a fine mese (oggi + giorni futuri × TPD)">${label}</span>`;
+      }
+      if (kind === 'rpd_projected') {
+        const label = hasOverride ? `Utente · RPD ×${daysInMonth}` : `RPD ×${daysInMonth}`;
+        return `<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Capacità richieste residua fino a fine mese (oggi + giorni futuri × RPD)">${label}</span>`;
       }
       if (kind === 'catalog_est') {
         return '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Stima indicativa del catalogo senza TPD fisso">Stima</span>';
       }
       return '';
+    }
+
+    function buildModelTooltip(m, numFmt) {
+      const lines = [`${m.displayName} (${shortProviderName(m.platform)} · ${m.activeKeys || 1} chiav${(m.activeKeys || 1) === 1 ? 'e' : 'i'})`];
+      if (m.rawCatalogBudgetText) {
+        lines.push(`Catalogo FreeLLMAPI: ${m.rawCatalogBudgetText}`);
+      }
+      if (Array.isArray(m.overrideFields) && m.overrideFields.length > 0) {
+        lines.push(`Override locali: ${m.overrideFields.join(', ')}`);
+      }
+      if (m.theoreticalDailyTokens != null && m.theoreticalDailyTokens > 0) {
+        lines.push(`Max teorico TPM: fino a ${formatTokens(m.theoreticalDailyTokens)}/g (${numFmt.format(m.scaledRpdLimit)} RPD × ${formatTokens(m.tpmLimit)} TPM)`);
+      }
+      return lines.join('\n');
     }
 
     function renderTokenUsage(tokenUsage) {
@@ -1180,27 +1199,39 @@
       const locale = navigator.language || 'it-IT';
       const numFmt = new Intl.NumberFormat(locale);
 
+      const cal = tokenUsage.calendar || {};
+      const daysInMonth = Number(cal.daysInMonth || 30);
+      const remainingDaysInc = Number(cal.remainingDaysInclusive || daysInMonth);
+
       if (isMonthlyView) {
-        // ── 30d RECALCULATED MONTHLY VIEW ─────────────────────────────────────
+        // ── 30d RECALCULATED MONTHLY VIEW (use-it-or-lose-it remaining) ──────
         const totalBudget = Number(tokenUsage.totalBudget || 0);
         const cappedUsed = pools.filter((p) => p.budget > 0).reduce((s, p) => s + Math.min(p.budget, p.used), 0);
-        const remaining = Math.max(0, totalBudget - cappedUsed);
+        const remaining = tokenUsage.totalRemaining != null
+          ? Number(tokenUsage.totalRemaining)
+          : Math.max(0, totalBudget - cappedUsed);
+        const expired = Number(tokenUsage.totalExpired || 0);
         const allModelsUsed = Number(tokenUsage.totalUsed || 0);
         const remainingPct = totalBudget > 0 ? Math.round((remaining / totalBudget) * 100) + '%' : '0%';
-        const usedPct = totalBudget > 0 ? Math.min(100, (cappedUsed / totalBudget) * 100) : 0;
+        const scale = Math.max(totalBudget, remaining + cappedUsed, 1);
+        const usedPct = totalBudget > 0 ? Math.min(100, (cappedUsed / scale) * 100) : 0;
 
         if (totalBudget > 0) {
           let html = `<span class="text-foreground font-medium">${formatTokens(remaining)}</span> rimanenti` +
-            `<span class="mx-1.5">·</span>${remainingPct} di ${formatTokens(totalBudget)} (deduplicato)`;
+            ` <span class="text-muted-foreground/80">(${remainingDaysInc}g/${daysInMonth}g)</span>` +
+            `<span class="mx-1.5">·</span>${remainingPct} di ${formatTokens(totalBudget)}`;
           if (allModelsUsed > 0) {
             html += `<span class="mx-1.5">·</span><span class="cursor-help underline decoration-dotted underline-offset-2" title="Usati nel mese tra tutti i modelli (anche free · ∞): ${formatTokens(allModelsUsed)}">` +
               `<span class="text-foreground font-medium">${formatTokens(cappedUsed)}</span> usati</span>`;
           }
+          if (expired > 0) {
+            html += `<span class="mx-1.5">·</span><span class="cursor-help" title="Quote giornaliere dei giorni già trascorsi scadute senza utilizzo">${formatTokens(expired)} scaduti</span>`;
+          }
           headerEl.innerHTML = html;
         } else {
           headerEl.innerHTML = allModelsUsed > 0
-            ? `<span class="text-foreground font-medium">${formatTokens(allModelsUsed)}</span> usati questo mese · nessun pool mensile fisso`
-            : 'Nessun budget mensile pubblicato nei modelli attivi';
+            ? `<span class="text-foreground font-medium">${formatTokens(allModelsUsed)}</span> usati questo mese · nessun pool token fisso`
+            : 'Nessun budget token mensile pubblicato nei modelli attivi';
         }
 
         if (totalBudget > 0) {
@@ -1208,16 +1239,18 @@
           const poolBars = pools
             .filter((p) => p.budget > 0)
             .map((p) => {
-              const pRem = Math.max(0, p.budget - p.used);
-              const pct = (pRem / totalBudget) * 100;
+              const pRem = Number(p.remaining ?? Math.max(0, p.budget - p.used));
+              const pct = (pRem / scale) * 100;
               if (pct <= 0) return '';
               const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
-              return `<div title="${escapeHtml(shortProviderName(p.platform))} (${escapeHtml(p.poolKey)}): ${formatTokens(pRem)} rimanenti, ${formatTokens(p.used)} usati nel mese" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
+              const expNote = p.expired > 0 ? `, ${formatTokens(p.expired)} scaduti` : '';
+              return `<div title="${escapeHtml(shortProviderName(p.platform))} (${escapeHtml(p.poolKey)}): ${formatTokens(pRem)} spendibili fino a fine mese, ${formatTokens(p.used)} usati${expNote}" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
             })
             .join('');
           const usedSegment = cappedUsed > 0
-            ? `<div title="${formatTokens(cappedUsed)} usati nel mese" class="bg-muted-foreground/30" style="width:${usedPct.toFixed(3)}%"></div>`
+            ? `<div title="${formatTokens(cappedUsed)} usati nel mese" class="bg-muted-foreground/45" style="width:${usedPct.toFixed(3)}%"></div>`
             : '';
+          barEl.title = expired > 0 ? `Sfondo vuoto: ${formatTokens(expired)} scaduti nei giorni passati` : '';
           barEl.innerHTML = poolBars + usedSegment;
         } else {
           barEl.classList.add('hidden');
@@ -1228,7 +1261,7 @@
           provEl.innerHTML = '<div class="text-xs text-muted-foreground py-2">Nessun provider attivo nel profilo corrente.</div>';
         } else {
           const sortedMonthly = providers.slice().sort(
-            (a, b) => b.budget - a.budget || b.allUsed - a.allUsed || a.platform.localeCompare(b.platform),
+            (a, b) => b.remaining - a.remaining || (b.monthlyReqRemaining ?? 0) - (a.monthlyReqRemaining ?? 0) || b.budget - a.budget || b.allUsed - a.allUsed || a.platform.localeCompare(b.platform),
           );
           provEl.innerHTML = sortedMonthly.map((p) => {
             const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
@@ -1237,14 +1270,25 @@
             const healthyKeys = Number(p.healthyKeys || 0);
             const totalKeys = Number(p.totalKeys || 0);
             const keyDot = cdCount > 0 ? 'bg-amber-500' : (healthyKeys > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40');
-            const kindBadge = budgetKindBadgeHtml(p.monthlyBudgetKind);
+            const effectiveKind = p.budget > 0 ? p.monthlyBudgetKind : (p.monthlyReqBudget > 0 ? 'rpd_projected' : 'none');
+            const kindBadge = budgetKindBadgeHtml(effectiveKind, Boolean(p.hasUserOverrides), daysInMonth);
 
-            const budgetHtml = p.budget > 0
-              ? `<span><span class="font-mono text-foreground">${formatTokens(p.remaining)}</span><span class="mx-0.5">/</span><span class="font-mono">${formatTokens(p.budget)}</span></span>`
-              : `<span class="font-mono text-foreground">free · ∞</span>`;
-            const usedHtml = p.allUsed > 0
-              ? `<span class="font-mono shrink-0">${formatTokens(p.allUsed)} usati</span>`
+            let budgetHtml;
+            if (p.budget > 0) {
+              budgetHtml = `<span><span class="font-mono text-foreground">${formatTokens(p.remaining)}</span><span class="mx-0.5">/</span><span class="font-mono">${formatTokens(p.budget)}</span></span>`;
+            } else if (p.monthlyReqBudget != null && p.monthlyReqBudget > 0) {
+              budgetHtml = `<span title="Capacità richieste residua fino a fine mese"><span class="font-mono text-foreground">${numFmt.format(p.monthlyReqRemaining)}</span><span class="mx-0.5">/</span><span class="font-mono">${numFmt.format(p.monthlyReqBudget)} req</span></span>`;
+            } else {
+              budgetHtml = `<span class="font-mono text-foreground">free · ∞</span>`;
+            }
+
+            const usedParts = [];
+            if (p.allUsed > 0) usedParts.push(`${formatTokens(p.allUsed)} usati`);
+            if (p.expired > 0) usedParts.push(`${formatTokens(p.expired)} scad.`);
+            const usedHtml = usedParts.length > 0
+              ? `<span class="font-mono shrink-0 text-[10px]">${usedParts.join(' · ')}</span>`
               : `<span class="text-[10px] shrink-0">0 usati</span>`;
+
             const cooldownBadge = cdCount > 0
               ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
               : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
@@ -1276,17 +1320,17 @@
           }).join('');
         }
 
-        // Monthly Model Table (recalculated, alias & shared pool aware)
+        // Monthly Model Table (recalculated remaining, Opzione A RPD capacity, catalog hover)
         let filtered = models.slice();
-        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.used || 0) > 0);
-        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => m.budget > 0 && !m.isAliasDuplicate);
+        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.used || 0) > 0 || (m.rpdUsed || 0) > 0);
+        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => (m.budget > 0 || (m.monthlyReqBudget ?? 0) > 0) && !m.isAliasDuplicate);
 
-        if (captionEl) captionEl.innerText = `Modelli Mensili (${filtered.length})`;
+        if (captionEl) captionEl.innerText = `Modelli Mensili (${filtered.length} · ${remainingDaysInc}g/${daysInMonth}g)`;
         theadEl.innerHTML = `
           <tr>
             <th class="py-2 pl-3 pr-2">Modello</th>
             <th class="py-2 px-2">Usati Mese</th>
-            <th class="py-2 px-2">Budget Mese</th>
+            <th class="py-2 px-2">Spendibili / Mese</th>
             <th class="py-2 px-2">Origine Limite</th>
             <th class="py-2 pl-2 pr-3 text-right">Reset</th>
           </tr>
@@ -1299,27 +1343,47 @@
             const color = PLATFORM_COLORS[m.platform] || '#94a3b8';
             const used = Number(m.used || 0);
             const budget = Number(m.budget || 0);
-            const rem = Math.max(0, budget - used);
+            const rem = m.monthlyRemaining != null ? Number(m.monthlyRemaining) : Math.max(0, budget - used);
             const remPct = budget > 0 ? Math.max(0, Math.min(100, (rem / budget) * 100)) : 0;
             const mRefresh = formatRefreshLabel(m.monthlyResetCadence || 'monthly', m.monthlyResetAt, nowMs, true);
+            const modelTip = buildModelTooltip(m, numFmt);
+            const overrideDot = m.isUserOverriddenLimit
+              ? '<span class="size-1.5 rounded-full bg-emerald-500 shrink-0" title="Limiti modificati manualmente in FreeLLMAPI"></span>'
+              : '';
             const aliasTag = m.isAliasDuplicate
               ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Alias -latest già contato nel modello principale (escluso dal totale)">alias dedup</span>'
               : (m.isSharedPool ? '<span class="rounded-4xl bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Condivide lo stesso pool del provider">pool</span>' : '');
-            const budgetCell = budget > 0
-              ? `<div class="flex items-center gap-2 ${m.isAliasDuplicate ? 'opacity-55' : ''}">
+
+            let budgetCell;
+            let rowKind = m.monthlyBudgetKind;
+            if (budget > 0) {
+              budgetCell = `<div class="flex items-center gap-2 ${m.isAliasDuplicate ? 'opacity-55' : ''}">
                    <span class="font-mono ${m.isAliasDuplicate ? 'line-through text-muted-foreground' : 'text-foreground'}">${formatTokens(rem)}/${formatTokens(budget)}</span>
                    <div class="hidden sm:block w-14 h-1.5 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full" style="width:${remPct.toFixed(0)}%;background-color:${color}"></div></div>
-                 </div>`
-              : '<span class="font-mono text-muted-foreground">free · ∞</span>';
+                 </div>`;
+            } else if (m.monthlyReqBudget != null && m.monthlyReqBudget > 0) {
+              rowKind = 'rpd_projected';
+              const reqRemPct = Math.max(0, Math.min(100, (m.monthlyReqRemaining / m.monthlyReqBudget) * 100));
+              budgetCell = `<div class="flex items-center gap-2 ${m.isAliasDuplicate ? 'opacity-55' : ''}" title="${m.theoreticalDailyTokens ? 'Max teorico TPM: fino a ' + formatTokens(m.theoreticalDailyTokens) + '/g' : 'Capacità in richieste da oggi a fine mese'}">
+                   <span class="font-mono ${m.isAliasDuplicate ? 'line-through text-muted-foreground' : 'text-foreground'}">${numFmt.format(m.monthlyReqRemaining)}/${numFmt.format(m.monthlyReqBudget)} req</span>
+                   <div class="hidden sm:block w-14 h-1.5 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full" style="width:${reqRemPct.toFixed(0)}%;background-color:${color}"></div></div>
+                 </div>`;
+            } else {
+              budgetCell = '<span class="font-mono text-muted-foreground">free · ∞</span>';
+            }
+
+            const hasOv = m.isUserOverriddenLimit && (rowKind === 'daily_projected' || rowKind === 'rpd_projected');
             const kindCell = m.isAliasDuplicate
               ? '<span class="text-[10px] text-muted-foreground">Escluso (alias)</span>'
-              : (budgetKindBadgeHtml(m.monthlyBudgetKind) || '<span class="text-[10px] text-muted-foreground">Non pubbl.</span>');
+              : (budgetKindBadgeHtml(rowKind, hasOv, daysInMonth) || '<span class="text-[10px] text-muted-foreground">Non pubbl.</span>');
+
             return `
               <tr class="hover:bg-muted/40 transition-colors">
                 <td class="py-2 pl-3 pr-2">
-                  <div class="flex items-center gap-2 min-w-0">
+                  <div class="flex items-center gap-2 min-w-0 cursor-help" title="${escapeHtml(modelTip)}">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-                    <span class="font-medium truncate max-w-[200px]" title="${escapeHtml(m.displayName)}">${escapeHtml(m.displayName)}</span>
+                    <span class="font-medium truncate max-w-[200px]">${escapeHtml(m.displayName)}</span>
+                    ${overrideDot}
                     <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
                     ${aliasTag}
                   </div>
@@ -1333,10 +1397,10 @@
           }).join('');
         }
         tbodyEl.dataset.count = String(filtered.length);
-        const unpubCount = models.filter((m) => m.budget <= 0).length;
+        const unpubCount = models.filter((m) => m.budget <= 0 && !m.monthlyReqBudget).length;
         unpubEl.classList.toggle('hidden', unpubCount === 0);
         if (unpubCount > 0) {
-          unpubEl.innerText = `+ ${unpubCount} modell${unpubCount === 1 ? 'o' : 'i'} senza budget mensile numerico pubblicato nel catalogo (free · ∞)`;
+          unpubEl.innerText = `+ ${unpubCount} modell${unpubCount === 1 ? 'o' : 'i'} senza limiti TPD/RPD né budget mensile nel database (free · ∞)`;
         }
       } else {
         // ── 24h / 7d OPERATIONAL DAILY VIEW (RPD / TPD / RPM / TPM) ──────────────
@@ -1498,12 +1562,17 @@
               ? `<span class="font-mono text-muted-foreground">${rateParts.join(' · ')}</span>`
               : '<span class="text-muted-foreground">—</span>';
 
+            const modelTip = buildModelTooltip(m, numFmt);
+            const overrideDot = m.isUserOverriddenLimit
+              ? '<span class="size-1.5 rounded-full bg-emerald-500 shrink-0" title="Limiti modificati manualmente in FreeLLMAPI"></span>'
+              : '';
             return `
               <tr class="hover:bg-muted/40 transition-colors">
                 <td class="py-2 pl-3 pr-2">
-                  <div class="flex items-center gap-2 min-w-0">
+                  <div class="flex items-center gap-2 min-w-0 cursor-help" title="${escapeHtml(modelTip)}">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-                    <span class="font-medium truncate max-w-[200px]" title="${escapeHtml(m.displayName)} (${m.activeKeys} chiavi)">${escapeHtml(m.displayName)}</span>
+                    <span class="font-medium truncate max-w-[200px]">${escapeHtml(m.displayName)}</span>
+                    ${overrideDot}
                     <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
                     ${aliasTag}
                   </div>
