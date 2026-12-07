@@ -507,6 +507,9 @@ function computeTokenUsage(db, now, context = {}) {
       totalTpdUsedCapped: 0,
       totalTpdUsedAll: 0,
       totalTpdRemaining: 0,
+      totalDailyTokenBudget: 0,
+      totalDailyTokenRemaining: 0,
+      totalDailyTokenUsedCapped: 0,
     },
     models: [],
     pools: [],
@@ -806,6 +809,20 @@ function computeTokenUsage(db, now, context = {}) {
       ? scaledRpdLimit * m.tpm_limit
       : null;
 
+    let dailyTokenBudget = 0;
+    let dailyTokenKind = 'none';
+    if (scaledTpdLimit != null && scaledTpdLimit > 0) {
+      dailyTokenBudget = scaledTpdLimit;
+      dailyTokenKind = 'tpd_real';
+    } else if (resolvedBudget > 0 && monthlyBudgetKind === 'monthly_real') {
+      dailyTokenBudget = Math.round(resolvedBudget / daysInMonth);
+      dailyTokenKind = 'monthly_paced';
+    } else if (resolvedBudget > 0 && monthlyBudgetKind === 'catalog_est') {
+      dailyTokenBudget = Math.round(resolvedBudget / daysInMonth);
+      dailyTokenKind = 'catalog_est_daily';
+    }
+    const dailyTokenRemaining = dailyTokenBudget > 0 ? Math.max(0, dailyTokenBudget - tpdUsed) : 0;
+
     return {
       modelDbId: m.model_db_id,
       displayName: m.display_name || m.model_id,
@@ -816,6 +833,9 @@ function computeTokenUsage(db, now, context = {}) {
       monthlyRemaining,
       monthlyExpired,
       monthlyBudgetKind,
+      dailyTokenBudget,
+      dailyTokenRemaining,
+      dailyTokenKind,
       rawCatalogBudgetText: m.monthly_token_budget || '',
       overrideFields,
       isUserOverriddenLimit,
@@ -871,6 +891,10 @@ function computeTokenUsage(db, now, context = {}) {
         budget: mb.budget,
         remaining: 0,
         expired: 0,
+        dailyTokenBudget: 0,
+        dailyTokenRemaining: 0,
+        dailyTokenCappedUsed: 0,
+        dailyTokenKind: 'none',
         monthlyBudgetKind: mb.monthlyBudgetKind,
         used: mb.used,
         tpdLimit: mb.scaledTpdLimit ?? null,
@@ -895,6 +919,22 @@ function computeTokenUsage(db, now, context = {}) {
       p.remaining = Math.max(0, p.budget - p.used);
       p.expired = 0;
     }
+
+    if (p.tpdLimit != null && p.tpdLimit > 0) {
+      p.dailyTokenBudget = p.tpdLimit;
+      p.dailyTokenKind = 'tpd_real';
+    } else if (p.budget > 0 && p.monthlyBudgetKind === 'monthly_real') {
+      p.dailyTokenBudget = Math.round(p.budget / daysInMonth);
+      p.dailyTokenKind = 'monthly_paced';
+    } else if (p.budget > 0 && p.monthlyBudgetKind === 'catalog_est') {
+      p.dailyTokenBudget = Math.round(p.budget / daysInMonth);
+      p.dailyTokenKind = 'catalog_est_daily';
+    } else {
+      p.dailyTokenBudget = 0;
+      p.dailyTokenKind = 'none';
+    }
+    p.dailyTokenCappedUsed = p.dailyTokenBudget > 0 ? Math.min(p.dailyTokenBudget, p.tpdUsed) : 0;
+    p.dailyTokenRemaining = p.dailyTokenBudget > 0 ? Math.max(0, p.dailyTokenBudget - p.tpdUsed) : 0;
   }
   const pools = [...poolMap.values()].sort(
     (a, b) => b.budget - a.budget || a.poolKey.localeCompare(b.poolKey),
@@ -910,8 +950,18 @@ function computeTokenUsage(db, now, context = {}) {
       existing.used += poolCappedUsed;
       existing.remaining += p.remaining;
       existing.expired += p.expired;
+      existing.dailyTokenBudget += p.dailyTokenBudget;
+      existing.dailyTokenRemaining += p.dailyTokenRemaining;
+      existing.dailyTokenCappedUsed += p.dailyTokenCappedUsed;
       if (p.tpdLimit != null && p.tpdLimit > 0) {
         existing.tpdLimit = (existing.tpdLimit ?? 0) + p.tpdLimit;
+      }
+      if (existing.dailyTokenKind !== 'tpd_real' && p.dailyTokenKind === 'tpd_real') {
+        existing.dailyTokenKind = 'tpd_real';
+      } else if (existing.dailyTokenKind === 'none' && p.dailyTokenKind !== 'none') {
+        existing.dailyTokenKind = p.dailyTokenKind;
+      } else if (existing.dailyTokenKind === 'catalog_est_daily' && p.dailyTokenKind === 'monthly_paced') {
+        existing.dailyTokenKind = 'monthly_paced';
       }
       if (existing.monthlyBudgetKind === 'none' && p.monthlyBudgetKind !== 'none') {
         existing.monthlyBudgetKind = p.monthlyBudgetKind;
@@ -933,6 +983,10 @@ function computeTokenUsage(db, now, context = {}) {
         allUsed: 0,
         remaining: p.remaining,
         expired: p.expired,
+        dailyTokenBudget: p.dailyTokenBudget,
+        dailyTokenRemaining: p.dailyTokenRemaining,
+        dailyTokenCappedUsed: p.dailyTokenCappedUsed,
+        dailyTokenKind: p.dailyTokenKind,
         modelCount: 0,
         unpublishedCount: 0,
         rpdUsed: rpdUsedByPlatform.get(p.platform) ?? 0,
@@ -992,7 +1046,7 @@ function computeTokenUsage(db, now, context = {}) {
   }
 
   const providers = [...providerMap.values()].sort(
-    (a, b) => (b.rpdLimit ?? 0) - (a.rpdLimit ?? 0) || b.budget - a.budget || b.modelCount - a.modelCount || a.platform.localeCompare(b.platform),
+    (a, b) => (b.dailyTokenBudget ?? 0) - (a.dailyTokenBudget ?? 0) || (b.rpdLimit ?? 0) - (a.rpdLimit ?? 0) || b.modelCount - a.modelCount || a.platform.localeCompare(b.platform),
   );
 
   const totalBudget = pools.reduce((s, p) => s + p.budget, 0);
@@ -1000,6 +1054,9 @@ function computeTokenUsage(db, now, context = {}) {
   const totalExpired = pools.reduce((s, p) => s + p.expired, 0);
   const totalUsed = modelBudgets.reduce((s, m) => s + m.used, 0);
   const cappedUsed = pools.filter((p) => p.budget > 0).reduce((s, p) => s + Math.min(p.budget, p.used), 0);
+  const totalDailyTokenBudget = pools.reduce((s, p) => s + p.dailyTokenBudget, 0);
+  const totalDailyTokenRemaining = pools.reduce((s, p) => s + p.dailyTokenRemaining, 0);
+  const totalDailyTokenUsedCapped = pools.reduce((s, p) => s + p.dailyTokenCappedUsed, 0);
 
   let totalRpdLimit = 0;
   let totalRpdUsedCapped = 0;
@@ -1044,6 +1101,9 @@ function computeTokenUsage(db, now, context = {}) {
       totalTpdUsedCapped,
       totalTpdUsedAll,
       totalTpdRemaining: Math.max(0, totalTpdLimit - totalTpdUsedCapped),
+      totalDailyTokenBudget,
+      totalDailyTokenRemaining,
+      totalDailyTokenUsedCapped,
     },
     models: modelBudgets,
     pools,

@@ -1403,55 +1403,59 @@
           unpubEl.innerText = `+ ${unpubCount} modell${unpubCount === 1 ? 'o' : 'i'} senza limiti TPD/RPD né budget mensile nel database (free · ∞)`;
         }
       } else {
-        // ── 24h / 7d OPERATIONAL DAILY VIEW (RPD / TPD / RPM / TPM) ──────────────
-        const totalRpdLimit = Number(daily.totalRpdLimit || 0);
-        const totalRpdUsedCapped = Number(daily.totalRpdUsedCapped || 0);
-        const totalRpdUsedAll = Number(daily.totalRpdUsedAll || 0);
-        const totalRpdRemaining = Number(daily.totalRpdRemaining || 0);
-        const totalTpdLimit = Number(daily.totalTpdLimit || 0);
+        // ── 24h / 7d OPERATIONAL DAILY VIEW (Tokens TPD-first + RPD + Rate) ─────
+        const totalDailyTok = Number(daily.totalDailyTokenBudget || 0);
+        const totalDailyTokRem = Number(daily.totalDailyTokenRemaining || 0);
+        const totalDailyTokUsedCapped = Number(daily.totalDailyTokenUsedCapped || 0);
         const totalTpdUsedAll = Number(daily.totalTpdUsedAll || 0);
+        const totalRpdLimit = Number(daily.totalRpdLimit || 0);
+        const totalRpdUsedAll = Number(daily.totalRpdUsedAll || 0);
 
-        if (totalRpdLimit > 0) {
-          const rpdRemPct = Math.round((totalRpdRemaining / totalRpdLimit) * 100);
-          let html = `<span class="text-foreground font-medium">${numFmt.format(totalRpdRemaining)}</span> req rimanenti` +
-            `<span class="mx-1.5">·</span>${rpdRemPct}% di ${numFmt.format(totalRpdLimit)} RPD` +
-            `<span class="mx-1.5">·</span><span class="cursor-help underline decoration-dotted underline-offset-2" title="Richieste totali oggi (inclusi modelli senza limite RPD): ${numFmt.format(totalRpdUsedAll)}">` +
-            `<span class="text-foreground font-medium">${numFmt.format(totalRpdUsedCapped)}</span> usate</span>`;
-          if (totalTpdUsedAll > 0 || totalTpdLimit > 0) {
-            html += `<span class="mx-1.5">·</span><span class="text-foreground font-medium">${formatTokens(totalTpdUsedAll)}</span>` +
-              (totalTpdLimit > 0 ? ` / ${formatTokens(totalTpdLimit)} TPD` : ' tok oggi');
+        if (totalDailyTok > 0) {
+          const tokRemPct = Math.round((totalDailyTokRem / totalDailyTok) * 100);
+          let html = `<span class="text-foreground font-medium">${formatTokens(totalDailyTokRem)}</span> tok rimanenti` +
+            `<span class="mx-1.5">·</span>${tokRemPct}% di ${formatTokens(totalDailyTok)}`;
+          if (totalTpdUsedAll > 0 || totalDailyTokUsedCapped > 0) {
+            html += `<span class="mx-1.5">·</span><span class="cursor-help underline decoration-dotted underline-offset-2" title="Token totali usati oggi (inclusi modelli senza quota token): ${formatTokens(totalTpdUsedAll)}">` +
+              `<span class="text-foreground font-medium">${formatTokens(totalDailyTokUsedCapped)}</span> usati oggi</span>`;
+          }
+          if (totalRpdLimit > 0 || totalRpdUsedAll > 0) {
+            html += `<span class="mx-1.5">·</span><span class="font-mono">${numFmt.format(totalRpdUsedAll)}${totalRpdLimit > 0 ? '/' + numFmt.format(totalRpdLimit) : ''} req</span>`;
           }
           headerEl.innerHTML = html;
         } else {
-          headerEl.innerHTML = (totalRpdUsedAll > 0 || totalTpdUsedAll > 0)
-            ? `<span class="text-foreground font-medium">${numFmt.format(totalRpdUsedAll)}</span> req oggi · <span class="text-foreground font-medium">${formatTokens(totalTpdUsedAll)}</span> tok oggi`
-            : 'Nessun limite RPD pubblicato · in attesa di traffico oggi';
+          headerEl.innerHTML = (totalTpdUsedAll > 0 || totalRpdUsedAll > 0)
+            ? `<span class="text-foreground font-medium">${formatTokens(totalTpdUsedAll)}</span> tok oggi · <span class="text-foreground font-medium">${numFmt.format(totalRpdUsedAll)}</span> req oggi`
+            : 'Nessun limite TPD/token giornaliero pubblicato · in attesa di traffico oggi';
         }
 
-        // Stacked RPD Bar across providers with RPD limit
-        if (totalRpdLimit > 0) {
+        // Stacked Token Bar across deduplicated daily pools (TPD first, then paced/est)
+        if (totalDailyTok > 0) {
           barEl.classList.remove('hidden');
-          const usedPct = Math.min(100, (totalRpdUsedCapped / totalRpdLimit) * 100);
-          const rpdBars = providers
-            .filter((p) => p.rpdLimit != null && p.rpdLimit > 0)
+          const scale = Math.max(totalDailyTok, totalDailyTokRem + totalDailyTokUsedCapped, 1);
+          const usedPct = Math.min(100, (totalDailyTokUsedCapped / scale) * 100);
+          const tokBars = pools
+            .filter((p) => p.dailyTokenBudget > 0)
             .map((p) => {
-              const rem = Math.max(0, p.rpdLimit - p.rpdUsed);
-              const pct = (rem / totalRpdLimit) * 100;
+              const rem = Number(p.dailyTokenRemaining || 0);
+              const pct = (rem / scale) * 100;
               if (pct <= 0) return '';
               const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
-              return `<div title="${escapeHtml(shortProviderName(p.platform))}: ${numFmt.format(rem)}/${numFmt.format(p.rpdLimit)} RPD rimanenti oggi" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
+              const kindTxt = p.dailyTokenKind === 'tpd_real' ? 'TPD reale' : (p.dailyTokenKind === 'monthly_paced' ? 'Quota mese/g' : 'Stima/g');
+              return `<div title="${escapeHtml(shortProviderName(p.platform))} (${escapeHtml(p.poolKey)} · ${kindTxt}): ${formatTokens(rem)}/${formatTokens(p.dailyTokenBudget)} tok rimanenti oggi (${formatTokens(p.tpdUsed)} spesi)" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
             })
             .join('');
-          const usedSeg = totalRpdUsedCapped > 0
-            ? `<div title="${numFmt.format(totalRpdUsedCapped)} richieste usate oggi" class="bg-muted-foreground/30" style="width:${usedPct.toFixed(3)}%"></div>`
+          const usedSeg = totalDailyTokUsedCapped > 0
+            ? `<div title="${formatTokens(totalDailyTokUsedCapped)} token usati oggi" class="bg-muted-foreground/45" style="width:${usedPct.toFixed(3)}%"></div>`
             : '';
-          barEl.innerHTML = rpdBars + usedSeg;
+          barEl.title = 'Distribuzione giornaliera in token per pool (priorità TPD reali)';
+          barEl.innerHTML = tokBars + usedSeg;
         } else {
           barEl.classList.add('hidden');
           barEl.innerHTML = '';
         }
 
-        // Daily Provider Cards (Real RPD + Real TPD + Reset + Keys + Cooldowns)
+        // Daily Provider Cards (TPD/Token Priority + RPD + Reset + Keys + Cooldowns)
         if (providers.length === 0) {
           provEl.innerHTML = '<div class="text-xs text-muted-foreground py-2">Nessun provider attivo nel profilo corrente.</div>';
         } else {
@@ -1463,22 +1467,29 @@
             const totalKeys = Number(p.totalKeys || 0);
             const keyDot = cdCount > 0 ? 'bg-amber-500' : (healthyKeys > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40');
 
-            const rpdHtml = (p.rpdLimit != null && p.rpdLimit > 0)
-              ? `<span title="Richieste oggi vs limite RPD deduplicato"><span class="font-mono text-foreground">${numFmt.format(p.rpdUsed)}</span><span class="mx-0.5">/</span><span class="font-mono">${numFmt.format(p.rpdLimit)}</span> RPD</span>`
-              : `<span class="font-mono text-foreground">${numFmt.format(p.rpdUsed)} req <span class="text-muted-foreground font-normal">· RPD ∞</span></span>`;
-
-            let tpdHtml;
+            let tokHtml;
+            let tokBadge = '';
+            let primaryBarPct = null;
             if (p.tpdLimit != null && p.tpdLimit > 0) {
-              tpdHtml = `<span class="font-mono shrink-0" title="Token oggi vs limite TPD giornaliero reale">${formatTokens(p.tpdUsed)}/${formatTokens(p.tpdLimit)} TPD</span>`;
-            } else if (p.monthlyBudgetKind === 'monthly_real' && p.budget > 0) {
-              tpdHtml = `<span class="font-mono shrink-0" title="Provider con quota mensile (${formatTokens(p.budget)}/mese)">${p.tpdUsed > 0 ? formatTokens(p.tpdUsed) + ' oggi · ' : ''}${formatTokens(p.budget)}/mo</span>`;
+              tokHtml = `<span title="Token rimanenti oggi vs limite TPD reale">${`<span class="font-mono text-foreground">${formatTokens(p.tpdRemaining)}</span><span class="mx-0.5">/</span><span class="font-mono">${formatTokens(p.tpdLimit)}</span>`}</span>`;
+              tokBadge = `<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">${p.hasUserOverrides ? 'Utente · TPD' : 'TPD'}</span>`;
+              primaryBarPct = Math.max(0, Math.min(100, (p.tpdUsed / p.tpdLimit) * 100));
+            } else if (p.dailyTokenBudget > 0) {
+              const kindLbl = p.dailyTokenKind === 'monthly_paced' ? `Mese/${daysInMonth}g` : 'Stima/g';
+              tokHtml = `<span title="Budget token giornaliero indicativo">${`<span class="font-mono text-foreground">${formatTokens(p.dailyTokenRemaining)}</span><span class="mx-0.5">/</span><span class="font-mono">${formatTokens(p.dailyTokenBudget)}</span>`}</span>`;
+              tokBadge = `<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] text-muted-foreground">${kindLbl}</span>`;
+              primaryBarPct = Math.max(0, Math.min(100, (p.tpdUsed / p.dailyTokenBudget) * 100));
             } else {
-              tpdHtml = `<span class="font-mono shrink-0 text-muted-foreground/80" title="Limite TPD giornaliero non dichiarato nel DB">${p.tpdUsed > 0 ? formatTokens(p.tpdUsed) + ' tok' : 'TPD N/D'}</span>`;
+              tokHtml = `<span class="font-mono text-muted-foreground/80" title="Nessun TPD fisso pubblicato">${p.tpdUsed > 0 ? formatTokens(p.tpdUsed) + ' spesi' : 'TPD N/D'}</span>`;
             }
 
-            const rpdBarPct = (p.rpdLimit != null && p.rpdLimit > 0)
-              ? Math.max(0, Math.min(100, (p.rpdUsed / p.rpdLimit) * 100))
-              : null;
+            const rpdHtml = (p.rpdLimit != null && p.rpdLimit > 0)
+              ? `<span class="font-mono shrink-0" title="Richieste oggi vs limite RPD">${numFmt.format(p.rpdUsed)}/${numFmt.format(p.rpdLimit)} RPD</span>`
+              : `<span class="font-mono shrink-0">${numFmt.format(p.rpdUsed)} req</span>`;
+
+            if (primaryBarPct === null && p.rpdLimit != null && p.rpdLimit > 0) {
+              primaryBarPct = Math.max(0, Math.min(100, (p.rpdUsed / p.rpdLimit) * 100));
+            }
 
             const cooldownBadge = cdCount > 0
               ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
@@ -1499,12 +1510,12 @@
                     </span>` : ''}
                 </div>
                 <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <div class="flex items-center gap-1.5 min-w-0">${tokHtml}${tokBadge}</div>
                   ${rpdHtml}
-                  ${tpdHtml}
                 </div>
-                ${rpdBarPct !== null ? `
+                ${primaryBarPct !== null ? `
                   <div class="h-1 w-full rounded-full bg-muted overflow-hidden">
-                    <div class="h-full rounded-full transition-all duration-300" style="width:${rpdBarPct.toFixed(1)}%;background-color:${rpdBarPct >= 90 ? 'var(--destructive)' : color}"></div>
+                    <div class="h-full rounded-full transition-all duration-300" style="width:${primaryBarPct.toFixed(1)}%;background-color:${primaryBarPct >= 90 ? 'var(--destructive)' : color}"></div>
                   </div>` : ''}
                 <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
                   <span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full ${keyDot}"></span>${healthyKeys}/${totalKeys} chiavi</span>
@@ -1515,45 +1526,65 @@
           }).join('');
         }
 
-        // Daily Operational Model Table (RPD + TPD + RPM/TPM per key + Daily Reset)
+        // Daily Operational Model Table (Token Spesi + Residui/TPD + RPD + Rate/Chiave + Reset)
         let filtered = models.slice();
-        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.rpdUsed || 0) > 0 || (m.tpdUsed || 0) > 0);
-        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => (m.scaledRpdLimit || 0) > 0 || (m.scaledTpdLimit || 0) > 0);
+        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.tpdUsed || 0) > 0 || (m.rpdUsed || 0) > 0);
+        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => (m.dailyTokenBudget || 0) > 0 || (m.scaledRpdLimit || 0) > 0);
 
         if (captionEl) captionEl.innerText = `Modelli Operativi Oggi (${filtered.length})`;
         theadEl.innerHTML = `
           <tr>
             <th class="py-2 pl-3 pr-2">Modello</th>
+            <th class="py-2 px-2">Token Spesi</th>
+            <th class="py-2 px-2">Residui / TPD</th>
             <th class="py-2 px-2">RPD Oggi</th>
-            <th class="py-2 px-2">TPD Oggi</th>
             <th class="py-2 px-2">Rate / Chiave</th>
             <th class="py-2 pl-2 pr-3 text-right">Reset</th>
           </tr>
         `;
 
         if (filtered.length === 0) {
-          tbodyEl.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro selezionato.</td></tr>';
+          tbodyEl.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro selezionato.</td></tr>';
         } else {
           tbodyEl.innerHTML = filtered.map((m) => {
             const color = PLATFORM_COLORS[m.platform] || '#94a3b8';
             const refresh = formatRefreshLabel(m.resetCadence, m.resetAt, nowMs, true);
             const aliasTag = m.isAliasDuplicate
               ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Alias -latest: condivide la quota del fratello attivo">alias</span>'
-              : '';
+              : (m.isSharedPool ? '<span class="rounded-4xl bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Condivide lo stesso pool del provider">pool</span>' : '');
+
+            const spesiCell = `<span class="font-mono ${m.tpdUsed > 0 ? 'text-foreground font-medium' : 'text-muted-foreground'}">${m.tpdUsed > 0 ? formatTokens(m.tpdUsed) : '0'}</span>`;
+
+            let tpdCell;
+            if (m.scaledTpdLimit != null && m.scaledTpdLimit > 0) {
+              const rem = Math.max(0, m.scaledTpdLimit - (m.tpdUsed || 0));
+              const remPct = Math.max(0, Math.min(100, (rem / m.scaledTpdLimit) * 100));
+              const tpdBadge = (m.isUserOverriddenLimit && m.overrideFields?.includes('tpdLimit'))
+                ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] font-mono text-muted-foreground">Utente</span>'
+                : '<span class="rounded-4xl border px-1 py-0.5 text-[9px] font-mono text-muted-foreground">TPD</span>';
+              tpdCell = `<div class="flex items-center gap-2 ${m.isAliasDuplicate ? 'opacity-55' : ''}">
+                <span class="font-mono"><span class="text-foreground">${formatTokens(rem)}</span><span class="text-muted-foreground">/${formatTokens(m.scaledTpdLimit)}</span></span>
+                ${tpdBadge}
+                <div class="hidden sm:block w-12 h-1.5 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full" style="width:${remPct.toFixed(0)}%;background-color:${remPct <= 10 ? 'var(--destructive)' : color}"></div></div>
+              </div>`;
+            } else if (m.dailyTokenBudget > 0) {
+              const rem = Number(m.dailyTokenRemaining ?? Math.max(0, m.dailyTokenBudget - (m.tpdUsed || 0)));
+              const remPct = Math.max(0, Math.min(100, (rem / m.dailyTokenBudget) * 100));
+              const estTag = m.dailyTokenKind === 'monthly_paced' ? 'Mese/g' : 'Stima/g';
+              tpdCell = `<div class="flex items-center gap-2 ${m.isAliasDuplicate ? 'opacity-55' : ''}" title="TPD esatto non dichiarato; calcolato da quota mensile ÷ ${daysInMonth} giorni">
+                <span class="font-mono text-muted-foreground"><span class="text-foreground">${formatTokens(rem)}</span>/${formatTokens(m.dailyTokenBudget)}</span>
+                <span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground">${estTag}</span>
+                <div class="hidden sm:block w-12 h-1.5 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full opacity-75" style="width:${remPct.toFixed(0)}%;background-color:${color}"></div></div>
+              </div>`;
+            } else if (m.scaledRpdLimit != null && m.scaledRpdLimit > 0) {
+              tpdCell = '<span class="font-mono text-[11px] text-muted-foreground" title="Limite giornaliero espresso in richieste (RPD)">solo RPD</span>';
+            } else {
+              tpdCell = '<span class="font-mono text-muted-foreground">N/D</span>';
+            }
 
             const rpdCell = m.scaledRpdLimit != null && m.scaledRpdLimit > 0
-              ? (() => {
-                  const pct = Math.min(100, (m.rpdUsed / m.scaledRpdLimit) * 100);
-                  return `<div class="flex items-center gap-2 ${m.isAliasDuplicate ? 'opacity-55' : ''}">
-                    <span class="font-mono"><span class="text-foreground">${numFmt.format(m.rpdUsed)}</span><span class="text-muted-foreground">/${numFmt.format(m.scaledRpdLimit)}</span></span>
-                    <div class="hidden sm:block w-12 h-1.5 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full" style="width:${pct.toFixed(0)}%;background-color:${pct >= 90 ? 'var(--destructive)' : color}"></div></div>
-                  </div>`;
-                })()
+              ? `<span class="font-mono ${m.isAliasDuplicate ? 'opacity-55' : ''}"><span class="text-foreground">${numFmt.format(m.rpdUsed)}</span><span class="text-muted-foreground">/${numFmt.format(m.scaledRpdLimit)}</span></span>`
               : `<span class="font-mono text-muted-foreground">${m.rpdUsed > 0 ? numFmt.format(m.rpdUsed) + ' req' : '—'}</span>`;
-
-            const tpdCell = m.scaledTpdLimit != null && m.scaledTpdLimit > 0
-              ? `<span class="font-mono"><span class="text-foreground">${formatTokens(m.tpdUsed)}</span><span class="text-muted-foreground">/${formatTokens(m.scaledTpdLimit)}</span></span>`
-              : `<span class="font-mono text-muted-foreground">${m.tpdUsed > 0 ? formatTokens(m.tpdUsed) + ' · N/D' : 'N/D'}</span>`;
 
             const rateParts = [];
             if (m.rpmLimit != null && m.rpmLimit > 0) rateParts.push(`${m.rpmLimit} RPM`);
@@ -1571,14 +1602,15 @@
                 <td class="py-2 pl-3 pr-2">
                   <div class="flex items-center gap-2 min-w-0 cursor-help" title="${escapeHtml(modelTip)}">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-                    <span class="font-medium truncate max-w-[200px]">${escapeHtml(m.displayName)}</span>
+                    <span class="font-medium truncate max-w-[190px]">${escapeHtml(m.displayName)}</span>
                     ${overrideDot}
                     <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
                     ${aliasTag}
                   </div>
                 </td>
-                <td class="py-2 px-2">${rpdCell}</td>
+                <td class="py-2 px-2">${spesiCell}</td>
                 <td class="py-2 px-2">${tpdCell}</td>
+                <td class="py-2 px-2">${rpdCell}</td>
                 <td class="py-2 px-2">${rateCell}</td>
                 <td class="py-2 pl-2 pr-3 text-right font-mono text-muted-foreground">${refresh ? `↻ ${escapeHtml(refresh.text)}` : '—'}</td>
               </tr>
@@ -1586,10 +1618,10 @@
           }).join('');
         }
         tbodyEl.dataset.count = String(filtered.length);
-        const noTpdCount = models.filter((m) => !m.scaledTpdLimit && !m.scaledRpdLimit).length;
+        const noTpdCount = models.filter((m) => !m.scaledTpdLimit && !m.dailyTokenBudget && !m.scaledRpdLimit).length;
         unpubEl.classList.toggle('hidden', noTpdCount === 0);
         if (noTpdCount > 0) {
-          unpubEl.innerText = `${noTpdCount} modell${noTpdCount === 1 ? 'o' : 'i'} senza limiti RPD/TPD fissi nel database (rate limit dinamico / crediti).`;
+          unpubEl.innerText = `${noTpdCount} modell${noTpdCount === 1 ? 'o' : 'i'} senza limiti TPD/RPD fissi nel database (rate limit dinamico / crediti).`;
         }
       }
 
