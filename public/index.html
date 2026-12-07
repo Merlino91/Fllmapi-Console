@@ -287,6 +287,7 @@
           <button type="button" class="nav-tab cursor-pointer" data-tab="overview" data-active="true" onclick="switchTab('overview')">Quote &amp; Analytics</button>
           <button type="button" class="nav-tab cursor-pointer" data-tab="rules" data-active="false" onclick="switchTab('rules')">Regole Fallback</button>
           <button type="button" class="nav-tab cursor-pointer" data-tab="telemetry" data-active="false" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
+          <button type="button" class="nav-tab cursor-pointer" data-tab="benchmarks" data-active="false" onclick="switchTab('benchmarks')">Benchmarks</button>
         </nav>
 
         <div class="ms-auto flex items-center gap-2 py-2 md:py-0">
@@ -324,6 +325,7 @@
         <button type="button" class="mobile-tab rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer bg-foreground text-background" data-tab="overview" onclick="switchTab('overview')">Quote &amp; Analytics</button>
         <button type="button" class="mobile-tab rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="rules" onclick="switchTab('rules')">Regole Fallback</button>
         <button type="button" class="mobile-tab rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="telemetry" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
+        <button type="button" class="mobile-tab rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="benchmarks" onclick="switchTab('benchmarks')">Benchmarks</button>
       </div>
     </header>
 
@@ -758,6 +760,94 @@
         </section>
       </div>
 
+      <!-- ==================== TAB 4: BENCHMARKS (SOLO CONSULTIVO) ==================== -->
+      <div id="tab-benchmarks" class="hidden space-y-6">
+        <div class="flex flex-wrap items-end justify-between gap-4 pb-6 border-b">
+          <div class="min-w-0">
+            <h1 class="text-2xl font-semibold tracking-tight">Benchmarks &amp; Capacità Modelli</h1>
+            <p class="text-sm text-muted-foreground mt-1">Confronto consultivo calibrato (LLM Stats + Epoch AI) e latenza media reale dal tuo proxy. Non altera i rank FreeLLMAPI.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="bench-sync-stamp" class="text-[11px] font-mono text-muted-foreground tabular-nums">In attesa sync...</span>
+            <button type="button" id="bench-refresh-btn" onclick="refreshBenchmarks()"
+              class="inline-flex h-8 items-center gap-1.5 rounded-xl border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-50">
+              <svg id="bench-refresh-icon" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              Aggiorna Benchmark
+            </button>
+          </div>
+        </div>
+
+        <!-- UNIFIED TOP CONTROLS (Scope + Category -> drives Bar Chart + Table + Scatter Plot) -->
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-3xl border bg-card p-3.5">
+          <div class="inline-flex gap-1 rounded-xl border p-1 bg-background/60" role="group" aria-label="Ambito modelli">
+            <button type="button" class="bench-scope-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-scope="all" onclick="setBenchScope('all')">
+              Tutti con chiave <span id="bench-count-all" class="opacity-70 font-mono"></span>
+            </button>
+            <button type="button" class="bench-scope-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-scope="chain" onclick="setBenchScope('chain')">
+              Solo in catena <span id="bench-count-chain" class="opacity-70 font-mono"></span>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1 rounded-xl border p-1 bg-background/60" role="tablist" aria-label="Categoria benchmark">
+            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-cat="freellmapi" onclick="setBenchCategory('freellmapi')">Intelligenza FreeLLMAPI</button>
+            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="global" onclick="setBenchCategory('global')">Globale</button>
+            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="agentic" onclick="setBenchCategory('agentic')">Agentic</button>
+            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="coding" onclick="setBenchCategory('coding')">Coding</button>
+            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="reasoning" onclick="setBenchCategory('reasoning')">Reasoning</button>
+            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="knowledge" onclick="setBenchCategory('knowledge')">Knowledge</button>
+            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="multimodal" onclick="setBenchCategory('multimodal')">Multimodal</button>
+          </div>
+        </div>
+
+        <!-- 1. VERTICAL COLUMN BAR CHART (Artificial Analysis style) -->
+        <section class="rounded-3xl border bg-card p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h2 id="bench-bar-title" class="text-sm font-medium">Intelligenza FreeLLMAPI</h2>
+              <span id="bench-bar-subtitle" class="text-[11px] font-mono text-muted-foreground">Scala 0–100%</span>
+            </div>
+            <span id="bench-bar-stats" class="text-[11px] text-muted-foreground tabular-nums"></span>
+          </div>
+          <div id="bench-bar-chart" class="overflow-x-auto pb-1">
+            <p class="text-sm text-muted-foreground text-center py-12">Caricamento benchmarks...</p>
+          </div>
+          <div id="bench-bar-note" class="text-[11px] text-muted-foreground hidden"></div>
+        </section>
+
+        <!-- 2. CATEGORY COMPARISON TABLE (automatically ordered by top category buttons) -->
+        <section class="rounded-3xl border bg-card overflow-hidden">
+          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h2 class="text-sm font-medium">Tabella Comparativa per Categoria</h2>
+              <span id="bench-table-order-pill" class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">Ordine: Intelligenza FreeLLMAPI</span>
+            </div>
+            <span id="bench-table-count" class="text-[11px] font-mono text-muted-foreground tabular-nums">0 modelli</span>
+          </div>
+          <div class="overflow-x-auto max-h-[520px] overflow-y-auto">
+            <table class="w-full text-left text-xs tabular-nums">
+              <thead id="bench-thead" class="sticky top-0 z-10 bg-card text-muted-foreground border-b text-[11px] font-medium"></thead>
+              <tbody id="bench-tbody" class="divide-y">
+                <tr><td colspan="10" class="py-8 text-center text-muted-foreground">Caricamento tabella benchmarks...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 3. SCATTER PLOT (Category Score vs Average Response Latency) -->
+        <section class="rounded-3xl border bg-card p-5 space-y-3 relative">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="bench-scatter-title" class="text-sm font-medium">Qualità vs Latenza Media Reale</h2>
+              <p class="text-[11px] text-muted-foreground mt-0.5">Asse Y: punteggio nella categoria attiva · Asse X: latenza media totale registrata negli ultimi 30 giorni</p>
+            </div>
+            <span id="bench-scatter-meta" class="text-[11px] font-mono text-muted-foreground tabular-nums"></span>
+          </div>
+          <div id="bench-scatter-wrap" class="relative">
+            <p class="text-sm text-muted-foreground text-center py-12">In attesa di dati latenza...</p>
+          </div>
+        </section>
+      </div>
+
     </main>
   </div>
 
@@ -833,6 +923,56 @@
     })();
     let legendExpanded = false;
     let lastDbPayload = null;
+    let benchScope = localStorage.getItem('fllm_console_bench_scope') || 'all';
+    if (!['all', 'chain'].includes(benchScope)) benchScope = 'all';
+    let benchCategory = localStorage.getItem('fllm_console_bench_cat') || 'freellmapi';
+    const BENCH_CAT_META = {
+      freellmapi: { label: 'Intelligenza FreeLLMAPI', desc: 'Rank interno FreeLLMAPI (size_label + intelligence_rank, scala 0–100%)' },
+      global: { label: 'Globale', desc: 'Sintesi calibrata LLM Stats General + Epoch AI ECI (0–100%)' },
+      agentic: { label: 'Agentic', desc: 'Agenti, Tool-Use, Terminal-Bench & OSWorld (0–100%)' },
+      coding: { label: 'Coding', desc: 'Generazione codice, SWE-bench & Aider Polyglot (0–100%)' },
+      reasoning: { label: 'Reasoning', desc: 'Ragionamento logico, GPQA Diamond, HLE & Math (0–100%)' },
+      knowledge: { label: 'Knowledge', desc: 'MMLU, SimpleQA & conoscenza fattuale (0–100%)' },
+      multimodal: { label: 'Multimodal', desc: 'Visione, MMMU / MMMU-Pro & Video-MME (0–100%)' },
+    };
+    if (!BENCH_CAT_META[benchCategory]) benchCategory = 'freellmapi';
+    let lastBenchPayload = null;
+    let benchFetchInFlight = false;
+
+    const MAKER_COLORS = {
+      google: '#22a559',
+      anthropic: '#d97757',
+      openai: '#52525b',
+      meta: '#0081fb',
+      qwen: '#ff6a00',
+      deepseek: '#4d6bfe',
+      mistral: '#fa520f',
+      nvidia: '#76b900',
+      moonshot: '#6366f1',
+      minimax: '#e11d48',
+      zhipu: '#2563eb',
+      cohere: '#0d9488',
+      baidu: '#2932e1',
+      xai: '#71717a',
+      perplexity: '#20b8cd',
+    };
+
+    // Authentic CC0 vector icon paths (from simple-icons) matching FreeLLMAPI model-maker-icon.tsx
+    const MAKER_PATHS = {
+      google: 'M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81',
+      anthropic: 'M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z',
+      openai: 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z',
+      meta: 'M6.915 4.03c-1.968 0-3.683 1.28-4.871 3.113C.704 9.208 0 11.883 0 14.449c0 .706.07 1.369.21 1.973a6.624 6.624 0 0 0 .265.86 5.297 5.297 0 0 0 .371.761c.696 1.159 1.818 1.927 3.593 1.927 1.497 0 2.633-.671 3.965-2.444.76-1.012 1.144-1.626 2.663-4.32l.756-1.339.186-.325c.061.1.121.196.183.3l2.152 3.595c.724 1.21 1.665 2.556 2.47 3.314 1.046.987 1.992 1.22 3.06 1.22 1.075 0 1.876-.355 2.455-.843a3.743 3.743 0 0 0 .81-.973c.542-.939.861-2.127.861-3.745 0-2.72-.681-5.357-2.084-7.45-1.282-1.912-2.957-2.93-4.716-2.93-1.047 0-2.088.467-3.053 1.308-.652.57-1.257 1.29-1.82 2.05-.69-.875-1.335-1.547-1.958-2.056-1.182-.966-2.315-1.303-3.454-1.303zm10.16 2.053c1.147 0 2.188.758 2.992 1.999 1.132 1.748 1.647 4.195 1.647 6.4 0 1.548-.368 2.9-1.839 2.9-.58 0-1.027-.23-1.664-1.004-.496-.601-1.343-1.878-2.832-4.358l-.617-1.028a44.908 44.908 0 0 0-1.255-1.98c.07-.109.141-.224.211-.327 1.12-1.667 2.118-2.602 3.358-2.602zm-10.201.553c1.265 0 2.058.791 2.675 1.446.307.327.737.871 1.234 1.579l-1.02 1.566c-.757 1.163-1.882 3.017-2.837 4.338-1.191 1.649-1.81 1.817-2.486 1.817-.524 0-1.038-.237-1.383-.794-.263-.426-.464-1.13-.464-2.046 0-2.221.63-4.535 1.66-6.088.454-.687.964-1.226 1.533-1.533a2.264 2.264 0 0 1 1.088-.285z',
+      qwen: 'M23.919 14.545 20.817 9.17l1.47-2.544a.56.56 0 0 0 0-.566l-1.633-2.83a.57.57 0 0 0-.49-.283h-6.207L12.487.402a.57.57 0 0 0-.49-.284H8.732a.56.56 0 0 0-.49.284L5.139 5.775h-2.94a.56.56 0 0 0-.49.284L.077 8.887a.56.56 0 0 0 0 .567L3.18 14.83l-1.47 2.545a.56.56 0 0 0 0 .566l1.634 2.83a.57.57 0 0 0 .49.283h6.205l1.47 2.545a.57.57 0 0 0 .49.284h3.266a.57.57 0 0 0 .49-.284l3.104-5.375h2.94a.57.57 0 0 0 .49-.283l1.634-2.828a.55.55 0 0 0-.004-.568M8.733.686l1.634 2.828-1.634 2.828H21.8L20.164 9.17H7.425L5.63 6.06Zm1.306 19.801-6.205-.002 1.634-2.83h3.265L2.201 6.344h3.267q3.182 5.517 6.367 11.032zm10.124-5.66L18.53 12l-6.532 11.315-1.634-2.83c2.129-3.673 4.25-7.351 6.373-11.028h3.592l3.102 5.374z',
+      deepseek: 'M23.748 4.651c-.254-.124-.364.113-.512.233-.051.04-.094.09-.137.137-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.155-.708-.311-.955-.65-.172-.24-.219-.509-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622C.082 8.776-.231 10.854.152 13.02c.403 2.284 1.568 4.175 3.36 5.653 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475c1.397-.763 1.96-2.016 2.093-3.517.02-.23-.004-.467-.247-.588M11.58 18.168c-2.088-1.642-3.101-2.183-3.52-2.16-.39.024-.32.472-.234.763.09.288.207.487.371.74.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.168-1.361-.801-2.5-1.86-3.301-3.306-.775-1.393-1.225-2.888-1.299-4.482-.02-.385.094-.522.477-.592a4.7 4.7 0 0 1 1.53-.038c2.131.311 3.946 1.264 5.467 2.774.868.86 1.525 1.887 2.202 2.89.72 1.066 1.494 2.082 2.48 2.915.348.291.626.513.892.677-.802.09-2.14.109-3.055-.615zm1.001-6.44a.306.306 0 0 1 .415-.287.3.3 0 0 1 .113.074.3.3 0 0 1 .086.214c0 .17-.136.307-.308.307a.303.303 0 0 1-.306-.307m3.11 1.596c-.2.081-.4.151-.591.16a1.25 1.25 0 0 1-.798-.254c-.274-.23-.47-.358-.551-.758a1.7 1.7 0 0 1 .015-.588c.07-.327-.007-.537-.238-.727-.188-.156-.426-.199-.689-.199a.6.6 0 0 1-.254-.078.253.253 0 0 1-.114-.358 1 1 0 0 1 .192-.21c.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.392.451.462.576.685.915.176.264.336.536.446.848.066.194-.02.353-.25.45',
+      mistral: 'M17.143 3.429v3.428h-3.429v3.429h-3.428V6.857H6.857V3.43H3.43v13.714H0v3.428h10.286v-3.428H6.857v-3.429h3.429v3.429h3.429v-3.429h3.428v3.429h-3.428v3.428H24v-3.428h-3.43V3.429z',
+      nvidia: 'M8.948 8.798v-1.43a6.7 6.7 0 0 1 .424-.018c3.922-.124 6.493 3.374 6.493 3.374s-2.774 3.851-5.75 3.851c-.398 0-.787-.062-1.158-.185v-4.346c1.528.185 1.837.857 2.747 2.385l2.04-1.714s-1.492-1.952-4-1.952a6.016 6.016 0 0 0-.796.035m0-4.735v2.138l.424-.027c5.45-.185 9.01 4.47 9.01 4.47s-4.08 4.964-8.33 4.964c-.37 0-.733-.035-1.095-.097v1.325c.3.035.61.062.91.062 3.957 0 6.82-2.023 9.593-4.408.459.371 2.34 1.263 2.73 1.652-2.633 2.208-8.772 3.984-12.253 3.984-.335 0-.653-.018-.971-.053v1.864H24V4.063zm0 10.326v1.131c-3.657-.654-4.673-4.46-4.673-4.46s1.758-1.944 4.673-2.262v1.237H8.94c-1.528-.186-2.73 1.245-2.73 1.245s.68 2.412 2.739 3.11M2.456 10.9s2.164-3.197 6.5-3.533V6.201C4.153 6.59 0 10.653 0 10.653s2.35 6.802 8.948 7.42v-1.237c-4.84-.6-6.492-5.936-6.492-5.936z',
+      moonshot: 'M21.765.351C22.998.351 24 1.353 24 2.586S22.998 4.82 21.765 4.82h-1.974c-.15 0-.26-.12-.26-.26V2.586A2.237 2.237 0 0 1 21.765.35M9.41 13.388l8.447-8.377c.16-.16.07-.471-.14-.471h-4.55s-.1.02-.14.06l-9.099 9.029c-.14.14-.35.02-.35-.21V4.81c0-.15-.1-.27-.221-.27H.22c-.12 0-.22.12-.22.27v18.57c0 .15.1.27.22.27h3.137c.12 0 .22-.12.22-.27v-3.79c0-.08.03-.16.08-.21l2.826-2.796c.07-.07.16-.08.241-.03l7.546 5.551a8.9 8.9 0 0 0 4.018 1.493c.12.01.23-.11.23-.27V19.76c0-.14-.08-.25-.19-.26a5.8 5.8 0 0 1-2.355-.942l-6.533-4.73c-.14-.09-.15-.32-.03-.441',
+      minimax: 'M11.43 3.92a.86.86 0 1 0-1.718 0v14.236a1.999 1.999 0 0 1-3.997 0V9.022a.86.86 0 1 0-1.718 0v3.87a1.999 1.999 0 0 1-3.997 0V11.49a.57.57 0 0 1 1.139 0v1.404a.86.86 0 0 0 1.719 0V9.022a1.999 1.999 0 0 1 3.997 0v9.134a.86.86 0 0 0 1.719 0V3.92a1.998 1.998 0 1 1 3.996 0v11.788a.57.57 0 1 1-1.139 0zm10.572 3.105a2 2 0 0 0-1.999 1.997v7.63a.86.86 0 0 1-1.718 0V3.923a1.999 1.999 0 0 0-3.997 0v16.16a.86.86 0 0 1-1.719 0V18.08a.57.57 0 1 0-1.138 0v2a1.998 1.998 0 0 0 3.996 0V3.92a.86.86 0 0 1 1.719 0v12.73a1.999 1.999 0 0 0 3.996 0V9.023a.86.86 0 1 1 1.72 0v6.686a.57.57 0 0 0 1.138 0V9.022a2 2 0 0 0-1.998-1.997',
+      baidu: 'M9.154 0C7.71 0 6.54 1.658 6.54 3.707c0 2.051 1.171 3.71 2.615 3.71 1.446 0 2.614-1.659 2.614-3.71C11.768 1.658 10.6 0 9.154 0zm7.025.594C14.86.58 13.347 2.589 13.2 3.927c-.187 1.745.25 3.487 2.179 3.735 1.933.25 3.175-1.806 3.422-3.364.252-1.555-.995-3.364-2.362-3.674a1.218 1.218 0 0 0-.261-.03zM3.582 5.535a2.811 2.811 0 0 0-.156.008c-2.118.19-2.428 3.24-2.428 3.24-.287 1.41.686 4.425 3.297 3.864 2.617-.561 2.262-3.68 2.183-4.362-.125-1.018-1.292-2.773-2.896-2.75zm16.534 1.753c-2.308 0-2.617 2.119-2.617 3.616 0 1.43.121 3.425 2.988 3.362 2.867-.063 2.553-3.238 2.553-3.988 0-.745-.62-2.99-2.924-2.99zm-8.264 2.478c-1.424.014-2.708.925-3.323 1.947-1.118 1.868-2.863 3.05-3.112 3.363-.25.309-3.61 2.116-2.864 5.42.746 3.301 3.365 3.237 3.365 3.237s1.93.19 4.171-.31c2.24-.495 4.17.123 4.17.123s5.233 1.748 6.665-1.616c1.43-3.364-.808-5.109-.808-5.109s-2.99-2.306-4.736-4.798c-1.072-1.665-2.348-2.268-3.528-2.257zm-2.234 3.84l1.542.024v8.197H7.758c-1.47-.291-2.055-1.292-2.13-1.462-.072-.173-.488-.976-.268-2.343.635-2.049 2.447-2.196 2.447-2.196h1.81zm3.964 2.39v3.881c.096.413.612.488.612.488h1.614v-4.343h1.689v5.782h-3.915c-1.517-.39-1.59-1.465-1.59-1.465v-4.317zm-5.458 1.147c-.66.197-.978.708-1.05.928-.076.22-.247.78-.1 1.269.294 1.095 1.248 1.144 1.248 1.144h1.37v-3.34z',
+      perplexity: 'M22.3977 7.0896h-2.3106V.0676l-7.5094 6.3542V.1577h-1.1554v6.1966L4.4904 0v7.0896H1.6023v10.3976h2.8882V24l6.932-6.3591v6.2005h1.1554v-6.0469l6.9318 6.1807v-6.4879h2.8882V7.0896zm-3.4657-4.531v4.531h-5.355l5.355-4.531zm-13.2862.0676 4.8691 4.4634H5.6458V2.6262zM2.7576 16.332V8.245h7.8476l-6.1149 6.1147v1.9723H2.7576zm2.8882 5.0404v-3.8852h.0001v-2.6488l5.7763-5.7764v7.0111l-5.7764 5.2993zm12.7086.0248-5.7766-5.1509V9.0618l5.7766 5.7766v6.5588zm2.8882-5.0652h-1.733v-1.9723L13.3948 8.245h7.8478v8.087z',
+    };
+    const FALLBACK_SPARKLE_PATH = 'M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z';
 
     function initTheme() {
       const saved = localStorage.getItem('fllm_console_theme');
@@ -851,10 +991,10 @@
     }
 
     function switchTab(tab) {
-      if (!['overview', 'rules', 'telemetry'].includes(tab)) tab = 'overview';
+      if (!['overview', 'rules', 'telemetry', 'benchmarks'].includes(tab)) tab = 'overview';
       activeTab = tab;
       localStorage.setItem('fllm_console_tab', tab);
-      for (const id of ['overview', 'rules', 'telemetry']) {
+      for (const id of ['overview', 'rules', 'telemetry', 'benchmarks']) {
         const panel = document.getElementById('tab-' + id);
         if (panel) panel.classList.toggle('hidden', id !== tab);
       }
@@ -868,6 +1008,9 @@
       });
       if (tab === 'overview') {
         requestAnimationFrame(applyLegendHeight);
+      } else if (tab === 'benchmarks') {
+        if (lastBenchPayload) renderBenchmarks();
+        else fetchBenchmarks();
       }
     }
 
@@ -1088,6 +1231,7 @@
           showDashboardView(data.email);
           fetchConfig();
           fetchData();
+          fetchBenchmarks();
         } else {
           showLoginView();
         }
@@ -1111,6 +1255,7 @@
       updateProviderChipUi();
       updateChainOnlyUi();
       setAttemptFilter(attemptFilterMode);
+      updateBenchControlsUi();
     }
 
     function setAnalyticsRangeOnlyUi(range) {
@@ -2498,9 +2643,426 @@
       if (icon) icon.classList.add('animate-spin');
       try {
         await fetchData(true);
+        if (activeTab === 'benchmarks') await fetchBenchmarks();
       } finally {
         if (icon) setTimeout(() => icon.classList.remove('animate-spin'), 350);
       }
+    }
+
+    // ── Benchmarks Tab (Consultivo: Bar Chart AA-style, Table, Scatter) ───
+    function updateBenchControlsUi() {
+      document.querySelectorAll('.bench-scope-btn').forEach((btn) => {
+        const active = btn.dataset.scope === benchScope;
+        btn.className = 'bench-scope-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ' +
+          (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
+      });
+      document.querySelectorAll('.bench-cat-btn').forEach((btn) => {
+        const active = btn.dataset.cat === benchCategory;
+        btn.className = 'bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer ' +
+          (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
+      });
+    }
+
+    function setBenchScope(scope) {
+      if (!['all', 'chain'].includes(scope)) scope = 'all';
+      benchScope = scope;
+      localStorage.setItem('fllm_console_bench_scope', scope);
+      updateBenchControlsUi();
+      renderBenchmarks();
+    }
+
+    function setBenchCategory(cat) {
+      if (!BENCH_CAT_META[cat]) cat = 'freellmapi';
+      benchCategory = cat;
+      localStorage.setItem('fllm_console_bench_cat', cat);
+      updateBenchControlsUi();
+      renderBenchmarks();
+    }
+
+    function makerColor(maker) {
+      return MAKER_COLORS[maker] || '#94a3b8';
+    }
+
+    function renderMakerIconInline(maker, titleText = '') {
+      const pathD = MAKER_PATHS[maker] || FALLBACK_SPARKLE_PATH;
+      const color = MAKER_PATHS[maker] ? makerColor(maker) : 'var(--muted-foreground)';
+      const titleAttr = titleText ? ` title="${escapeHtml(titleText)}"` : '';
+      return `<span class="inline-flex shrink-0 items-center justify-center"${titleAttr}><svg viewBox="0 0 24 24" class="size-3.5" fill="${color}" aria-hidden="true"><path d="${pathD}"/></svg></span>`;
+    }
+
+    function fmtScore(val) {
+      if (val == null || !Number.isFinite(Number(val))) return null;
+      const n = Number(val);
+      return Number.isInteger(n) ? `${n}%` : `${n.toFixed(1)}%`;
+    }
+
+    function fmtLatencyShort(ms) {
+      if (ms == null || !Number.isFinite(Number(ms))) return '—';
+      const v = Number(ms);
+      if (v >= 1000) return `${(v / 1000).toFixed(2)}s`;
+      return `${Math.round(v)}ms`;
+    }
+
+    async function fetchBenchmarks() {
+      if (!authToken || benchFetchInFlight) return;
+      benchFetchInFlight = true;
+      try {
+        const res = await fetch('/api/benchmarks', { headers: authHeaders() });
+        if (res.status === 401) return handleLogout();
+        const data = await res.json();
+        lastBenchPayload = data;
+        if (activeTab === 'benchmarks') renderBenchmarks();
+      } catch (e) {
+        console.error('Failed to fetch benchmarks:', e);
+      } finally {
+        benchFetchInFlight = false;
+      }
+    }
+
+    async function refreshBenchmarks() {
+      if (!authToken || benchFetchInFlight) return;
+      benchFetchInFlight = true;
+      const btn = document.getElementById('bench-refresh-btn');
+      const icon = document.getElementById('bench-refresh-icon');
+      if (btn) btn.disabled = true;
+      if (icon) icon.classList.add('animate-spin');
+      try {
+        const res = await fetch('/api/benchmarks/refresh', { method: 'POST', headers: authHeaders() });
+        if (res.status === 401) return handleLogout();
+        const data = await res.json();
+        lastBenchPayload = data;
+        renderBenchmarks();
+        showToast(data.error ? 'Sync parziale: ' + data.error : 'Benchmark aggiornati da LLM Stats + Epoch AI');
+      } catch (e) {
+        showToast('Errore aggiornamento benchmark: ' + e.message);
+      } finally {
+        benchFetchInFlight = false;
+        if (btn) btn.disabled = false;
+        if (icon) setTimeout(() => icon.classList.remove('animate-spin'), 350);
+      }
+    }
+
+    function sortBenchModels(models, cat) {
+      return models.slice().sort((a, b) => {
+        const va = a.scores?.[cat];
+        const vb = b.scores?.[cat];
+        if (va != null && vb == null) return -1;
+        if (va == null && vb != null) return 1;
+        if (va != null && vb != null && va !== vb) return vb - va;
+        // Tie-breaker: FreeLLMAPI intel or Global, then priority
+        const ga = a.scores?.global ?? a.scores?.freellmapi ?? -1;
+        const gb = b.scores?.global ?? b.scores?.freellmapi ?? -1;
+        if (ga !== gb) return gb - ga;
+        return (a.priority ?? 999) - (b.priority ?? 999);
+      });
+    }
+
+    function renderBenchmarks() {
+      updateBenchControlsUi();
+      const stampEl = document.getElementById('bench-sync-stamp');
+      const allCntEl = document.getElementById('bench-count-all');
+      const chainCntEl = document.getElementById('bench-count-chain');
+
+      if (!lastBenchPayload) {
+        if (stampEl) stampEl.innerText = 'Sync in corso...';
+        return;
+      }
+
+      const payload = lastBenchPayload;
+      const allModels = payload.models || [];
+      const chainModels = allModels.filter((m) => m.inChain);
+
+      if (allCntEl) allCntEl.innerText = `(${allModels.length})`;
+      if (chainCntEl) chainCntEl.innerText = `(${chainModels.length})`;
+      if (stampEl) {
+        const syncStr = payload.syncedAt ? new Date(payload.syncedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'N/D';
+        const matchPct = allModels.length > 0 ? Math.round((payload.summary?.matchedCount / allModels.length) * 100) : 0;
+        stampEl.innerText = `Cache: ${syncStr} · ${payload.summary?.matchedCount ?? 0}/${allModels.length} mappati (${matchPct}%)`;
+      }
+
+      const scoped = benchScope === 'chain' ? chainModels : allModels;
+      const sorted = sortBenchModels(scoped, benchCategory);
+
+      renderBenchmarkBarChart(sorted, benchCategory);
+      renderBenchmarkTable(sorted, benchCategory);
+      renderBenchmarkScatterPlot(sorted, benchCategory);
+    }
+
+    function renderBenchmarkBarChart(sortedModels, cat) {
+      const titleEl = document.getElementById('bench-bar-title');
+      const subEl = document.getElementById('bench-bar-subtitle');
+      const statsEl = document.getElementById('bench-bar-stats');
+      const chartEl = document.getElementById('bench-bar-chart');
+      const noteEl = document.getElementById('bench-bar-note');
+      const meta = BENCH_CAT_META[cat] || BENCH_CAT_META.freellmapi;
+
+      if (titleEl) titleEl.innerText = meta.label;
+      if (subEl) subEl.innerText = meta.desc;
+
+      const withScore = sortedModels.filter((m) => m.scores?.[cat] != null);
+      const missingCount = sortedModels.length - withScore.length;
+
+      if (statsEl) {
+        statsEl.innerText = `${withScore.length} modelli con punteggio`;
+      }
+
+      if (withScore.length === 0) {
+        chartEl.innerHTML = '<p class="text-sm text-muted-foreground text-center py-10">Nessun modello in questo filtro dispone di un punteggio per la categoria selezionata.</p>';
+        if (noteEl) noteEl.classList.add('hidden');
+        return;
+      }
+
+      const padL = 22, padR = 26, padT = 26, barAreaH = 175;
+      const baseY = padT + barAreaH;
+      const stepW = 46;
+      const barW = 24;
+      const W = Math.max(640, padL + withScore.length * stepW + padR);
+      const H = baseY + 134;
+      const maxVal = Math.max(100, ...withScore.map((m) => Number(m.scores[cat] || 0)));
+
+      const barsSvg = withScore.map((m, i) => {
+        const val = Number(m.scores[cat]);
+        const cx = padL + i * stepW + stepW / 2;
+        const x = cx - barW / 2;
+        const rawH = (val / maxVal) * barAreaH;
+        const bh = Math.max(6, rawH);
+        const topY = baseY - bh;
+        const r = Math.min(4, bh / 2);
+        const color = makerColor(m.maker);
+        const label = m.displayName.length > 21 ? m.displayName.slice(0, 19) + '…' : m.displayName;
+        const pathD = MAKER_PATHS[m.maker] || FALLBACK_SPARKLE_PATH;
+        const iconFill = MAKER_PATHS[m.maker] ? color : 'var(--muted-foreground)';
+        const tip = `${m.displayName} (${shortProviderName(m.platform)}) · ${meta.label}: ${fmtScore(val)}${m.scoreTooltip?.[cat] ? '\n' + m.scoreTooltip[cat] : ''}${m.avgLatencyMs != null ? '\nLatenza media: ' + fmtLatencyShort(m.avgLatencyMs) : ''}`;
+        const pctLabel = Math.round(val) + '%';
+
+        // Vertical bar with rounded top corners matching Artificial Analysis style
+        const barPath = `M${x.toFixed(1)},${baseY} L${x.toFixed(1)},${(topY + r).toFixed(1)} Q${x.toFixed(1)},${topY.toFixed(1)} ${(x + r).toFixed(1)},${topY.toFixed(1)} L${(x + barW - r).toFixed(1)},${topY.toFixed(1)} Q${(x + barW).toFixed(1)},${topY.toFixed(1)} ${(x + barW).toFixed(1)},${(topY + r).toFixed(1)} L${(x + barW).toFixed(1)},${baseY} Z`;
+
+        return `
+          <g class="cursor-help group" opacity="${m.inChain || benchScope === 'chain' ? '1' : '0.88'}">
+            <title>${escapeHtml(tip)}</title>
+            <text x="${cx.toFixed(1)}" y="${(topY - 6).toFixed(1)}" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="600" font-family="var(--font-mono)">${pctLabel}</text>
+            <path d="${barPath}" fill="${color}" />
+            <g transform="translate(${(cx - 7.5).toFixed(1)}, ${(baseY + 7).toFixed(1)}) scale(0.625)">
+              <path d="${pathD}" fill="${iconFill}" />
+            </g>
+            <text x="0" y="0" transform="translate(${(cx + 3).toFixed(1)}, ${(baseY + 29).toFixed(1)}) rotate(-45)" text-anchor="end" fill="var(--foreground)" font-size="10.5" font-weight="500" font-family="var(--font-sans)">${escapeHtml(label)}</text>
+          </g>
+        `;
+      }).join('');
+
+      chartEl.innerHTML = `
+        <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="select-none overflow-visible">
+          <line x1="${padL - 8}" y1="${baseY}" x2="${W - padR + 8}" y2="${baseY}" stroke="var(--border)" />
+          ${barsSvg}
+        </svg>
+      `;
+
+      if (noteEl) {
+        noteEl.classList.toggle('hidden', missingCount === 0);
+        if (missingCount > 0) {
+          noteEl.innerText = `+ ${missingCount} modell${missingCount === 1 ? 'o' : 'i'} senza punteggio disponibile in "${meta.label}" (visibili nella tabella sotto come N/D).`;
+        }
+      }
+    }
+
+    function renderBenchmarkTable(sortedModels, activeCat) {
+      const theadEl = document.getElementById('bench-thead');
+      const tbodyEl = document.getElementById('bench-tbody');
+      const countEl = document.getElementById('bench-table-count');
+      const orderPill = document.getElementById('bench-table-order-pill');
+      const meta = BENCH_CAT_META[activeCat] || BENCH_CAT_META.freellmapi;
+
+      if (countEl) countEl.innerText = `${sortedModels.length} modelli`;
+      if (orderPill) orderPill.innerText = `Ordine: ${meta.label}`;
+
+      const cols = [
+        { key: 'freellmapi', label: 'FreeLLMAPI' },
+        { key: 'global', label: 'Globale' },
+        { key: 'agentic', label: 'Agentic' },
+        { key: 'coding', label: 'Coding' },
+        { key: 'reasoning', label: 'Reasoning' },
+        { key: 'knowledge', label: 'Knowledge' },
+        { key: 'multimodal', label: 'Multimodal' },
+      ];
+
+      theadEl.innerHTML = `
+        <tr>
+          <th class="py-2.5 pl-4 pr-2 w-8">#</th>
+          <th class="py-2.5 px-2">Modello</th>
+          ${cols.map((c) => {
+            const isActive = c.key === activeCat;
+            return `<th class="py-2.5 px-2 text-right ${isActive ? 'text-foreground bg-muted/50' : ''}">${c.label}${isActive ? ' ↓' : ''}</th>`;
+          }).join('')}
+          <th class="py-2.5 pl-2 pr-4 text-right">Latenza Media</th>
+        </tr>
+      `;
+
+      if (sortedModels.length === 0) {
+        tbodyEl.innerHTML = '<tr><td colspan="10" class="py-8 text-center text-muted-foreground">Nessun modello trovato nel database FreeLLMAPI per questo filtro.</td></tr>';
+        return;
+      }
+
+      tbodyEl.innerHTML = sortedModels.map((m, idx) => {
+        const specs = [];
+        if (m.contextWindow) specs.push(formatTokens(m.contextWindow) + ' ctx');
+        if (m.multimodal) specs.push('Vision');
+        if (m.supportsTools) specs.push('Tools');
+        if (m.accessibility) specs.push(m.accessibility);
+        const chainTag = m.inChain
+          ? '<span class="rounded-4xl bg-emerald-500/15 text-emerald-400 px-1.5 py-0.5 text-[9px] font-mono">catena #' + escapeHtml(m.priority) + '</span>'
+          : '<span class="rounded-4xl border px-1.5 py-0.5 text-[9px] text-muted-foreground/80">solo chiave</span>';
+
+        const scoreCells = cols.map((c) => {
+          const v = m.scores?.[c.key];
+          const isActive = c.key === activeCat;
+          const tip = m.scoreTooltip?.[c.key] || '';
+          const tdCls = `py-2.5 px-2 text-right font-mono ${isActive ? 'bg-muted/35 font-semibold text-foreground' : 'text-muted-foreground'}`;
+          if (v == null) {
+            return `<td class="${tdCls} opacity-45">N/D</td>`;
+          }
+          return `<td class="${tdCls} cursor-help" title="${escapeHtml(tip)}">${fmtScore(v)}</td>`;
+        }).join('');
+
+        const latTip = m.latencySamples > 0
+          ? `Media ultimi 30g su ${m.latencySamples} richieste`
+          : 'Nessuna richiesta registrata negli ultimi 30 giorni';
+
+        return `
+          <tr class="hover:bg-muted/40 transition-colors">
+            <td class="py-2.5 pl-4 pr-2 font-mono text-muted-foreground">${idx + 1}</td>
+            <td class="py-2.5 px-2">
+              <div class="flex items-center gap-2 min-w-0">
+                ${renderMakerIconInline(m.maker, m.organization || m.maker)}
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="font-medium text-foreground truncate max-w-[200px]" title="${escapeHtml(m.modelId)}">${escapeHtml(m.displayName)}</span>
+                    ${chainTag}
+                  </div>
+                  <div class="text-[10px] text-muted-foreground font-mono truncate max-w-[280px]">
+                    ${escapeHtml(shortProviderName(m.platform))}${specs.length ? ' · ' + escapeHtml(specs.join(' · ')) : ''}
+                  </div>
+                </div>
+              </div>
+            </td>
+            ${scoreCells}
+            <td class="py-2.5 pl-2 pr-4 text-right font-mono ${m.avgLatencyMs != null ? 'text-foreground' : 'text-muted-foreground/50'}" title="${escapeHtml(latTip)}">
+              ${m.avgLatencyMs != null ? fmtLatencyShort(m.avgLatencyMs) : 'N/D'}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderBenchmarkScatterPlot(sortedModels, activeCat) {
+      const titleEl = document.getElementById('bench-scatter-title');
+      const metaEl = document.getElementById('bench-scatter-meta');
+      const wrapEl = document.getElementById('bench-scatter-wrap');
+      const meta = BENCH_CAT_META[activeCat] || BENCH_CAT_META.freellmapi;
+
+      if (titleEl) titleEl.innerText = `${meta.label} vs Latenza Media Reale`;
+
+      const pts = sortedModels.filter((m) => m.scores?.[activeCat] != null && m.avgLatencyMs != null && m.avgLatencyMs > 0);
+      const excludedCount = sortedModels.length - pts.length;
+
+      if (metaEl) {
+        metaEl.innerText = `${pts.length} plottati${excludedCount > 0 ? ` · ${excludedCount} senza latenza o N/D` : ''}`;
+      }
+
+      if (pts.length === 0) {
+        wrapEl.innerHTML = `<p class="text-sm text-muted-foreground text-center py-10">Nessun modello in "${escapeHtml(meta.label)}" dispone sia del punteggio sia di richieste storiche con latenza misurata negli ultimi 30 giorni.</p>`;
+        return;
+      }
+
+      const w = 680, h = 280;
+      const pad = { top: 20, right: 24, bottom: 38, left: 48 };
+      const innerW = w - pad.left - pad.right;
+      const innerH = h - pad.top - pad.bottom;
+
+      const maxLat = Math.max(500, ...pts.map((m) => Number(m.avgLatencyMs))) * 1.1;
+      const minScore = Math.max(0, Math.floor(Math.min(...pts.map((m) => Number(m.scores[activeCat]))) / 10) * 10 - 5);
+      const maxScore = Math.min(100, Math.ceil(Math.max(...pts.map((m) => Number(m.scores[activeCat]))) / 10) * 10 + 5);
+      const ySpan = Math.max(10, maxScore - minScore);
+
+      const xPos = (lat) => pad.left + (lat / maxLat) * innerW;
+      const yPos = (sc) => pad.top + innerH - ((sc - minScore) / ySpan) * innerH;
+
+      // Grid lines
+      const ySteps = [0, 0.25, 0.5, 0.75, 1];
+      const yGrid = ySteps.map((t) => {
+        const val = Math.round(minScore + ySpan * t);
+        const y = yPos(val).toFixed(1);
+        return `
+          <line x1="${pad.left}" y1="${y}" x2="${w - pad.right}" y2="${y}" stroke="var(--border)" stroke-dasharray="2 4" />
+          <text x="${pad.left - 8}" y="${Number(y) + 3}" text-anchor="end" fill="var(--muted-foreground)" font-size="10" font-family="var(--font-mono)">${val}%</text>
+        `;
+      }).join('');
+
+      const xSteps = [0, 0.25, 0.5, 0.75, 1];
+      const xGrid = xSteps.map((t) => {
+        const lat = Math.round(maxLat * t);
+        const x = xPos(lat).toFixed(1);
+        return `
+          <line x1="${x}" y1="${pad.top}" x2="${x}" y2="${pad.top + innerH}" stroke="var(--border)" stroke-dasharray="2 4" />
+          <text x="${x}" y="${pad.top + innerH + 16}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="var(--font-mono)">${fmtLatencyShort(lat)}</text>
+        `;
+      }).join('');
+
+      // Sweet-spot median guides (if >= 3 pts)
+      let guideSvg = '';
+      if (pts.length >= 3) {
+        const lats = pts.map((p) => p.avgLatencyMs).sort((a, b) => a - b);
+        const scs = pts.map((p) => p.scores[activeCat]).sort((a, b) => a - b);
+        const medLat = lats[Math.floor(lats.length / 2)];
+        const medSc = scs[Math.floor(scs.length / 2)];
+        guideSvg = `
+          <line x1="${xPos(medLat).toFixed(1)}" y1="${pad.top}" x2="${xPos(medLat).toFixed(1)}" y2="${pad.top + innerH}" stroke="var(--muted-foreground)" stroke-opacity="0.35" stroke-dasharray="4 4" />
+          <line x1="${pad.left}" y1="${yPos(medSc).toFixed(1)}" x2="${w - pad.right}" y2="${yPos(medSc).toFixed(1)}" stroke="var(--muted-foreground)" stroke-opacity="0.35" stroke-dasharray="4 4" />
+          <text x="${pad.left + 6}" y="${pad.top + 12}" fill="var(--muted-foreground)" font-size="9.5" opacity="0.75">← Più veloce &amp; più capace</text>
+        `;
+      }
+
+      const dotsSvg = pts.map((m, idx) => {
+        const cx = xPos(m.avgLatencyMs).toFixed(1);
+        const cy = yPos(m.scores[activeCat]).toFixed(1);
+        const color = makerColor(m.maker);
+        const shortLbl = m.displayName.length > 16 ? m.displayName.slice(0, 14) + '…' : m.displayName;
+        return `
+          <g class="scatter-pt cursor-pointer" data-sidx="${idx}">
+            <circle cx="${cx}" cy="${cy}" r="6" fill="${color}" fill-opacity="0.88" stroke="var(--card)" stroke-width="1.5" />
+            <text x="${(Number(cx) + 8).toFixed(1)}" y="${(Number(cy) + 3).toFixed(1)}" fill="var(--muted-foreground)" font-size="9.5" font-family="var(--font-sans)">${escapeHtml(shortLbl)}</text>
+          </g>
+        `;
+      }).join('');
+
+      wrapEl.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" class="w-full h-[280px] overflow-visible select-none">
+          ${yGrid}
+          ${xGrid}
+          <line x1="${pad.left}" y1="${pad.top + innerH}" x2="${w - pad.right}" y2="${pad.top + innerH}" stroke="var(--border)" />
+          <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + innerH}" stroke="var(--border)" />
+          ${guideSvg}
+          ${dotsSvg}
+          <text x="${pad.left + innerW / 2}" y="${h - 4}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Tempo medio di risposta (più a sinistra = più veloce)</text>
+        </svg>
+        <div class="scatter-tooltip hidden absolute top-3 right-3 rounded-xl border bg-popover px-3 py-2 text-[11px] shadow-md pointer-events-none tabular-nums max-w-xs"></div>
+      `;
+
+      const tip = wrapEl.querySelector('.scatter-tooltip');
+      wrapEl.querySelectorAll('.scatter-pt').forEach((el) => {
+        el.addEventListener('mouseenter', () => {
+          const m = pts[Number(el.dataset.sidx)];
+          if (!m || !tip) return;
+          tip.innerHTML = `
+            <div class="font-medium text-foreground">${escapeHtml(m.displayName)}</div>
+            <div class="text-[10px] font-mono text-muted-foreground mb-1">${escapeHtml(shortProviderName(m.platform))} · ${m.latencySamples} req (30g)</div>
+            <div>${escapeHtml(meta.label)}: <span class="font-mono font-semibold text-foreground">${fmtScore(m.scores[activeCat])}</span></div>
+            <div>Latenza media: <span class="font-mono font-semibold text-foreground">${fmtLatencyShort(m.avgLatencyMs)}</span></div>
+          `;
+          tip.classList.remove('hidden');
+        });
+        el.addEventListener('mouseleave', () => tip && tip.classList.add('hidden'));
+      });
     }
 
     document.addEventListener('visibilitychange', () => {

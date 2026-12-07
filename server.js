@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -10,6 +11,8 @@ const __dirname = path.dirname(__filename);
 const PORT = parseInt(process.env.PORT || '3002', 10);
 const CONFIG_PATH = process.env.FALLBACK_CONFIG_PATH || path.join(__dirname, 'fallback-config.json');
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'freellmapi.db');
+const BENCHMARKS_CACHE_PATH = process.env.BENCHMARKS_CACHE_PATH || path.join(path.dirname(CONFIG_PATH), 'benchmarks-cache.json');
+const BENCHMARKS_TTL_MS = 24 * 60 * 60 * 1000; // 24h cache TTL
 
 // Session secret derived from env or generated securely
 const SESSION_SECRET = process.env.SESSION_SECRET || process.env.ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
@@ -547,6 +550,10 @@ function computeTokenUsage(db, now, context = {}) {
   const selDisplay = modelCols.has('display_name') ? 'm.display_name' : 'm.model_id AS display_name';
   const selBudget = modelCols.has('monthly_token_budget') ? 'm.monthly_token_budget' : "'' AS monthly_token_budget";
   const selIntel = modelCols.has('intelligence_rank') ? 'm.intelligence_rank' : '999 AS intelligence_rank';
+  const selSizeLabel = modelCols.has('size_label') ? "COALESCE(m.size_label, '') AS size_label" : "'' AS size_label";
+  const selContext = modelCols.has('context_window') ? 'm.context_window' : 'NULL AS context_window';
+  const selVision = modelCols.has('supports_vision') ? 'COALESCE(m.supports_vision, 0) AS supports_vision' : '0 AS supports_vision';
+  const selTools = modelCols.has('supports_tools') ? 'COALESCE(m.supports_tools, 0) AS supports_tools' : '0 AS supports_tools';
   const selRpm = modelCols.has('rpm_limit') ? 'm.rpm_limit' : 'NULL AS rpm_limit';
   const selRpd = modelCols.has('rpd_limit') ? 'm.rpd_limit' : 'NULL AS rpd_limit';
   const selTpm = modelCols.has('tpm_limit') ? 'm.tpm_limit' : 'NULL AS tpm_limit';
@@ -561,7 +568,8 @@ function computeTokenUsage(db, now, context = {}) {
     if (hasActiveProfile) {
       rawModels = db.prepare(`
         SELECT m.id AS model_db_id, m.platform, m.model_id, ${selDisplay}, ${selBudget},
-               pm.priority, pm.enabled, ${selIntel}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selOverrides}
+               pm.priority, pm.enabled, ${selIntel}, ${selSizeLabel}, ${selContext}, ${selVision}, ${selTools},
+               ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selOverrides}
         FROM profile_models pm
         JOIN models m ON m.id = pm.model_db_id
         WHERE pm.profile_id = ? AND ${whereEnabled}
@@ -570,7 +578,8 @@ function computeTokenUsage(db, now, context = {}) {
     } else {
       rawModels = db.prepare(`
         SELECT m.id AS model_db_id, m.platform, m.model_id, ${selDisplay}, ${selBudget},
-               fc.priority, fc.enabled, ${selIntel}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selOverrides}
+               fc.priority, fc.enabled, ${selIntel}, ${selSizeLabel}, ${selContext}, ${selVision}, ${selTools},
+               ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selOverrides}
         FROM fallback_config fc
         JOIN models m ON m.id = fc.model_db_id
         WHERE ${whereEnabled}
@@ -780,6 +789,7 @@ function computeTokenUsage(db, now, context = {}) {
   const weeklyTokByPlatform = new Map();
   const weeklyReqByModel = new Map();
   const weeklyTokByModel = new Map();
+  const latencyByModel = new Map();
   try {
     const reqCols = getTableColumns(db, 'requests');
     if (reqCols.has('platform') && reqCols.has('model_id') && reqCols.has('created_at')) {
@@ -802,12 +812,50 @@ function computeTokenUsage(db, now, context = {}) {
           weeklyTokByModel.set(`${w.platform}:${w.model_id}`, toks);
         }
       }
+      if (reqCols.has('latency_ms')) {
+        const okAvgExpr = reqCols.has('status')
+          ? "AVG(CASE WHEN status = 'success' AND latency_ms > 0 THEN latency_ms END)"
+          : 'NULL';
+        const okCntExpr = reqCols.has('status')
+          ? "COUNT(CASE WHEN status = 'success' AND latency_ms > 0 THEN 1 END)"
+          : 'COUNT(CASE WHEN latency_ms > 0 THEN 1 END)';
+        for (const lr of db.prepare(`
+          SELECT platform, model_id,
+                 ${okCntExpr} AS ok_samples,
+                 COUNT(CASE WHEN latency_ms > 0 THEN 1 END) AS total_samples,
+                 ${okAvgExpr} AS ok_avg_ms,
+                 AVG(NULLIF(latency_ms, 0)) AS all_avg_ms
+          FROM requests
+          WHERE datetime(created_at) >= datetime('now', '-30 days')
+          GROUP BY platform, model_id
+        `).all()) {
+          const avg = lr.ok_avg_ms != null ? lr.ok_avg_ms : lr.all_avg_ms;
+          const samples = lr.ok_avg_ms != null ? Number(lr.ok_samples ?? 0) : Number(lr.total_samples ?? 0);
+          if (lr.model_id && avg != null && Number(avg) > 0 && samples > 0) {
+            latencyByModel.set(`${lr.platform}:${lr.model_id}`, {
+              avgLatencyMs: Math.round(Number(avg)),
+              latencySamples: samples,
+            });
+          }
+        }
+      }
     }
   } catch {}
 
+  const TIER_VALUE = { Frontier: 4, Large: 3, Medium: 2, Small: 1 };
+  const intelComposites = prelim.map(({ m }) => {
+    const tierVal = TIER_VALUE[m.size_label] ?? 0;
+    const rank = Number(m.intelligence_rank ?? 999);
+    if (tierVal === 0 && rank >= 999) return null;
+    return tierVal * 1000 - Math.sqrt(Math.max(1, rank)) * 31;
+  });
+  const validComps = intelComposites.filter((v) => v != null);
+  const minIntelComp = validComps.length > 0 ? Math.min(...validComps) : 0;
+  const maxIntelComp = validComps.length > 0 ? Math.max(...validComps) : 0;
+
   const monthlyResetIso = nextMonthUtcIso(now);
 
-  const modelBudgets = prelim.map(({ m, budget }) => {
+  const modelBudgets = prelim.map(({ m, budget }, idxModel) => {
     let resolvedBudget = budget;
     if (resolvedBudget === 0 && m.platform === 'custom' && m.endpoint_scope) {
       const cap = customScopeTokenCap.get(m.endpoint_scope) ?? 0;
@@ -884,12 +932,30 @@ function computeTokenUsage(db, now, context = {}) {
     const weeklyTokenBudget = dailyTokenBudget > 0 ? dailyTokenBudget * 7 : 0;
     const weeklyReqBudget = scaledRpdLimit != null ? scaledRpdLimit * 7 : null;
 
+    const compVal = intelComposites[idxModel];
+    let freellmapiIntel = null;
+    if (compVal != null) {
+      freellmapiIntel = maxIntelComp > minIntelComp
+        ? Math.round(((compVal - minIntelComp) / (maxIntelComp - minIntelComp)) * 1000) / 10
+        : 100;
+    }
+    const latInfo = latencyByModel.get(`${m.platform}:${m.model_id}`) || null;
+
     return {
       modelDbId: m.model_db_id,
       displayName: m.display_name || m.model_id,
       platform: m.platform,
       modelId: m.model_id,
+      priority: m.priority ?? 999,
       intelligenceRank: m.intelligence_rank,
+      sizeLabel: m.size_label || '',
+      freellmapiIntel,
+      contextWindow: m.context_window != null ? Number(m.context_window) : null,
+      supportsVision: Boolean(m.supports_vision),
+      supportsTools: Boolean(m.supports_tools),
+      avgLatencyMs: latInfo ? latInfo.avgLatencyMs : null,
+      latencySamples: latInfo ? latInfo.latencySamples : 0,
+      hasKey: keys > 0,
       budget: resolvedBudget,
       monthlyRemaining,
       monthlyExpired,
@@ -1503,6 +1569,705 @@ export function queryDatabase(options = {}) {
   }
 }
 
+// ── External Benchmarks Sync & Cross-Provider Normalization (Read-Only) ──────
+const BENCHMARK_CATEGORIES = ['global', 'agentic', 'coding', 'reasoning', 'knowledge', 'multimodal'];
+
+const BENCHMARK_ALIAS_MAP = {
+  'openai-fast': 'gpt-oss-20b',
+  'command-a-03-2025': 'c4ai-command-a-03-2025',
+  'command-r-08-2024': 'command-r-08-2024',
+  'cogito-2.1:671b': 'cogito-671b-v2.1',
+  'minimax-m1': 'minimax-m1-80k',
+  'devstral-2:123b': 'devstral-2',
+  'mistral-large-3-675b-instruct-2512': 'mistral-large-3',
+  'mistral-large-3:675b': 'mistral-large-3',
+};
+
+function normalizeBenchmarkKeys(raw) {
+  let s = String(raw || '').toLowerCase().trim();
+  if (!s) return [];
+  const out = new Set();
+  s = s.replace(/^(?:@cf\/[^/]+\/|accounts\/[^/]+\/models\/|[^/]+\/)+/, '');
+  if (BENCHMARK_ALIAS_MAP[s]) s = BENCHMARK_ALIAS_MAP[s];
+  s = s
+    .replace(/:(free|latest|cloud|thinking|exacto|extended)$/i, '')
+    .replace(/-(free|latest|fp8|bf16|fast|exacto)$/i, '')
+    .replace(/-fp8-fast$/i, '')
+    .replace(/-venice-edition$/i, '');
+
+  const noVendor = s.replace(/^(?:zai|z-ai|parasail|chutes|fireworks)-/, '');
+  for (const b0 of [s, noVendor]) {
+    let b = b0
+      .replace(/:/g, '-')
+      .replace(/v(\d+)p(\d+)/g, '$1.$2')
+      .replace(/llama-v(\d+)/g, 'llama-$1')
+      .replace(/\b(llama|gemma|qwen|mistral|deepseek|gemini|claude|gpt|glm)(\d)/g, '$1-$2')
+      .replace(/_/g, '-');
+    if (BENCHMARK_ALIAS_MAP[b]) b = BENCHMARK_ALIAS_MAP[b];
+    out.add(b);
+    const st = b
+      .replace(/-(instruct|it|chat|versatile|instant|preview|exp)(-\d{4,8})?$/g, '')
+      .replace(/-(0\d-202\d|1\d-202\d|\d{4}-\d{2}-\d{2}|\d{4})$/g, '')
+      .replace(/-(instruct|it|chat)$/g, '');
+    out.add(st);
+    out.add(st.replace(/-a\d+b\b/g, ''));
+  }
+  for (const v of [...out]) {
+    out.add(v.replace(/[^a-z0-9.]/g, ''));
+    out.add(v.replace(/[^a-z0-9]/g, ''));
+  }
+  return [...out].filter((v) => v.length >= 3);
+}
+
+function inferModelMaker(platform, modelId, organizationId) {
+  const org = String(organizationId || '').toLowerCase().trim();
+  if (org) {
+    if (org.includes('google')) return 'google';
+    if (org.includes('anthropic')) return 'anthropic';
+    if (org.includes('openai')) return 'openai';
+    if (org.includes('meta') || org.includes('facebook')) return 'meta';
+    if (org.includes('qwen') || org.includes('alibaba')) return 'qwen';
+    if (org.includes('deepseek')) return 'deepseek';
+    if (org.includes('mistral')) return 'mistral';
+    if (org.includes('nvidia')) return 'nvidia';
+    if (org.includes('moonshot') || org.includes('kimi')) return 'moonshot';
+    if (org.includes('minimax')) return 'minimax';
+    if (org.includes('zhipu') || org.includes('z-ai') || org.includes('zai') || org.includes('glm')) return 'zhipu';
+    if (org.includes('cohere')) return 'cohere';
+    if (org.includes('baidu')) return 'baidu';
+    if (org.includes('xai') || org.includes('x-ai')) return 'xai';
+  }
+  const id = String(modelId || '').toLowerCase();
+  if (/gemini|gemma|google\//.test(id)) return 'google';
+  if (/claude|anthropic\//.test(id)) return 'anthropic';
+  if (/^gpt-|openai\/|gpt-oss/.test(id) || id === 'openai-fast') return 'openai';
+  if (/llama|meta-llama|meta\//.test(id)) return 'meta';
+  if (/qwen/.test(id)) return 'qwen';
+  if (/deepseek/.test(id)) return 'deepseek';
+  if (/mistral|ministral|codestral|devstral|magistral/.test(id)) return 'mistral';
+  if (/nemotron|nvidia\//.test(id)) return 'nvidia';
+  if (/kimi|moonshot/.test(id)) return 'moonshot';
+  if (/minimax/.test(id)) return 'minimax';
+  if (/glm-|z-ai|zai-/.test(id)) return 'zhipu';
+  if (/command-/.test(id)) return 'cohere';
+  if (/ernie|qianfan/.test(id)) return 'baidu';
+  return platform || 'unknown';
+}
+
+function readZipCsvMap(buf, wantedSet) {
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('ZIP centrale non trovato in benchmark_data.zip');
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  let ptr = buf.readUInt32LE(eocd + 16);
+  const cdEnd = ptr + cdSize;
+  const out = {};
+  while (ptr < cdEnd) {
+    if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
+    const compMethod = buf.readUInt16LE(ptr + 10);
+    const compSize = buf.readUInt32LE(ptr + 20);
+    const nameLen = buf.readUInt16LE(ptr + 28);
+    const extraLen = buf.readUInt16LE(ptr + 30);
+    const commentLen = buf.readUInt16LE(ptr + 32);
+    const localOffset = buf.readUInt32LE(ptr + 42);
+    const name = buf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
+    ptr += 46 + nameLen + extraLen + commentLen;
+    if (!wantedSet.has(name)) continue;
+    const lhNameLen = buf.readUInt16LE(localOffset + 26);
+    const lhExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + lhNameLen + lhExtraLen;
+    const raw = buf.subarray(dataStart, dataStart + compSize);
+    if (compMethod === 0) out[name] = raw.toString('utf8');
+    else if (compMethod === 8) out[name] = zlib.inflateRawSync(raw).toString('utf8');
+  }
+  return out;
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r') {
+      continue;
+    } else if (ch === '\n') {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function linearFit(xs, ys) {
+  if (xs.length < 4) return null;
+  const n = xs.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i] - mx;
+    num += dx * (ys[i] - my);
+    den += dx * dx;
+  }
+  if (den <= 1e-9) return null;
+  const slope = num / den;
+  if (!(slope > 0)) return null;
+  return { slope, intercept: my - slope * mx, anchors: n };
+}
+
+const clampPct = (v) => Math.round(Math.max(0, Math.min(100, v)) * 10) / 10;
+const avgNums = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+
+function buildBenchmarksSnapshot({ modelsFull = [], compactIndexes = {}, epochCsvMap = {}, syncedAt = new Date().toISOString() }) {
+  const byCanon = new Map();
+  const aliasIndex = new Map();
+
+  function getOrCreateRecord(rawId, meta = {}) {
+    const keys = normalizeBenchmarkKeys(rawId);
+    let rec = null;
+    for (const k of keys) {
+      if (aliasIndex.has(k)) {
+        rec = aliasIndex.get(k);
+        break;
+      }
+    }
+    if (!rec) {
+      rec = {
+        canonicalId: keys[0] || String(rawId || '').toLowerCase(),
+        displayName: meta.displayName || String(rawId || ''),
+        organization: meta.organization || '',
+        organizationId: meta.organizationId || '',
+        accessibility: '',
+        params: null,
+        context: null,
+        multimodal: false,
+        releaseDate: '',
+        statsRaw: {},
+        statsTests: {},
+        epochRaw: {},
+        epochTests: {},
+      };
+      byCanon.set(rec.canonicalId, rec);
+    } else {
+      if (meta.displayName && (!rec.displayName || rec.displayName === rec.canonicalId)) rec.displayName = meta.displayName;
+      if (meta.organization && !rec.organization) rec.organization = meta.organization;
+      if (meta.organizationId && !rec.organizationId) rec.organizationId = meta.organizationId;
+    }
+    for (const k of keys) {
+      if (!aliasIndex.has(k)) aliasIndex.set(k, rec);
+    }
+    return rec;
+  }
+
+  // 1. Ingest LLM Stats /leaderboard/models/full
+  for (const m of modelsFull) {
+    if (!m?.model_id) continue;
+    const rec = getOrCreateRecord(m.model_id, {
+      displayName: m.name || m.model_id,
+      organization: m.organization || '',
+      organizationId: m.organization_id || '',
+    });
+    if (m.params != null) rec.params = Number(m.params);
+    if (m.context != null) rec.context = Number(m.context);
+    if (m.multimodal != null) rec.multimodal = rec.multimodal || Boolean(m.multimodal);
+    if (m.release_date && !rec.releaseDate) rec.releaseDate = m.release_date;
+    if (m.license && !rec.accessibility) {
+      rec.accessibility = m.license === 'proprietary' ? 'Closed' : `Open (${m.license})`;
+    }
+    const rawMap = {
+      gpqa: m.gpqa_score,
+      hle: m.hle_score,
+      aime_2025: m.aime_2025_score,
+      swe_bench: m.swe_bench_verified_score,
+      swe_pro: m.swe_bench_pro_score,
+      scicode: m.scicode_score,
+      mmmu: m.mmmu_score,
+      mmmu_pro: m.mmmu_pro_score,
+      simpleqa: m.simpleqa_score,
+      mmmlu: m.mmmlu_score,
+      osworld: m.osworld_score,
+      terminal_bench: m.terminal_bench_score,
+      toolathlon: m.toolathlon_score,
+      apex_agents: m.apex_agents_score,
+    };
+    for (const [tk, tv] of Object.entries(rawMap)) {
+      if (tv != null && Number.isFinite(Number(tv))) {
+        const valPct = Number(tv) <= 1.05 ? Number(tv) * 100 : Number(tv);
+        rec.statsTests[tk] = Math.round(valPct * 10) / 10;
+      }
+    }
+  }
+
+  // 2. Ingest LLM Stats TrueSkill category scores
+  const TS_CATS = ['general', 'agents', 'tool_calling', 'code', 'reasoning', 'math', 'knowledge', 'science', 'vision', 'multimodal'];
+  for (const cat of TS_CATS) {
+    const arr = compactIndexes?.[cat]?.models || [];
+    for (const row of arr) {
+      if (!row?.model_id || row.conservative == null) continue;
+      const rec = getOrCreateRecord(row.model_id, {
+        displayName: row.model_name || row.model_id,
+        organization: row.organization_name || '',
+        organizationId: row.organization_id || '',
+      });
+      rec.statsRaw[cat] = Number(row.conservative);
+    }
+  }
+
+  // 3. Ingest Epoch AI CSVs
+  function ingestEpochCsv(fname, modelColOpts, scoreColOpts, targetField, isDirectPct = true) {
+    const txt = epochCsvMap[fname];
+    if (!txt) return;
+    const rows = parseCsvRows(txt);
+    if (rows.length < 2) return;
+    const hdr = rows[0].map((h) => h.trim());
+    let mi = -1;
+    for (const c of modelColOpts) {
+      mi = hdr.indexOf(c);
+      if (mi >= 0) break;
+    }
+    if (mi < 0) mi = hdr.findIndex((h) => /^model/i.test(h));
+    let si = -1;
+    for (const c of scoreColOpts) {
+      si = hdr.indexOf(c);
+      if (si >= 0) break;
+    }
+    if (mi < 0 || si < 0) return;
+    const orgIdx = hdr.indexOf('Organization');
+    const nameIdx = hdr.indexOf('Display name');
+    const accIdx = hdr.indexOf('Accessibility group');
+
+    const parsedRows = [];
+    let maxScore = 0;
+    for (let i = 1; i < rows.length; i++) {
+      const modelStr = rows[i]?.[mi]?.trim();
+      const val = Number(rows[i]?.[si]);
+      if (!modelStr || !Number.isFinite(val)) continue;
+      if (val > maxScore) maxScore = val;
+      parsedRows.push({
+        modelStr,
+        val,
+        org: orgIdx >= 0 ? rows[i]?.[orgIdx]?.trim() : '',
+        displayName: nameIdx >= 0 ? rows[i]?.[nameIdx]?.trim() : '',
+        acc: accIdx >= 0 ? rows[i]?.[accIdx]?.trim() : '',
+      });
+    }
+    const mult = isDirectPct && maxScore > 0 && maxScore <= 1.05 ? 100 : 1;
+    for (const pr of parsedRows) {
+      const rec = getOrCreateRecord(pr.modelStr, {
+        displayName: pr.displayName || pr.modelStr,
+        organization: pr.org || '',
+      });
+      if (pr.acc && !rec.accessibility) rec.accessibility = pr.acc;
+      const v = pr.val * mult;
+      if (rec.epochTests[targetField] == null || v > rec.epochTests[targetField]) {
+        rec.epochTests[targetField] = Math.round(v * 10) / 10;
+      }
+    }
+  }
+
+  ingestEpochCsv('epoch_capabilities_index/eci_scores.csv', ['Model', 'Display name'], ['eci'], 'eci', false);
+  ingestEpochCsv('swe_bench_verified.csv', ['Model version'], ['Best score (across scorers)'], 'swe_bench');
+  ingestEpochCsv('aider_polyglot_external.csv', ['Model version'], ['Percent correct', 'Score'], 'aider');
+  ingestEpochCsv('terminalbench_external.csv', ['Model version'], ['Accuracy'], 'terminal_bench');
+  ingestEpochCsv('osworld_2_external.csv', ['Model version'], ['Accuracy'], 'osworld_2');
+  ingestEpochCsv('gpqa_diamond.csv', ['Model version'], ['Best score (across scorers)'], 'gpqa');
+  ingestEpochCsv('math_level_5.csv', ['Model version'], ['Best score (across scorers)'], 'math_5');
+  ingestEpochCsv('mmlu_external.csv', ['Model version'], ['EM'], 'mmlu');
+  ingestEpochCsv('simpleqa_verified.csv', ['Model version'], ['Best score (across scorers)'], 'simpleqa');
+  ingestEpochCsv('video_mme_external.csv', ['Model version'], ['Overall (no subtitles)', 'Accuracy'], 'videomme');
+  ingestEpochCsv('live_bench_external.csv', ['Model version'], ['Coding average'], 'lb_coding');
+  ingestEpochCsv('live_bench_external.csv', ['Model version'], ['Reasoning average'], 'lb_reasoning');
+  ingestEpochCsv('live_bench_external.csv', ['Model version'], ['Mathematics average'], 'lb_math');
+  ingestEpochCsv('live_bench_external.csv', ['Model version'], ['Language average'], 'lb_language');
+  ingestEpochCsv('live_bench_external.csv', ['Model version'], ['Global average'], 'lb_global');
+
+  // Also capture MMLU / SimpleQA / MMMU rows from processed_data_for_eci.csv if present
+  if (epochCsvMap['epoch_capabilities_index/processed_data_for_eci.csv']) {
+    const pRows = parseCsvRows(epochCsvMap['epoch_capabilities_index/processed_data_for_eci.csv']);
+    const hdr = (pRows[0] || []).map((h) => h.trim());
+    const bIdx = hdr.indexOf('benchmark');
+    const mIdx = hdr.indexOf('Model') >= 0 ? hdr.indexOf('Model') : hdr.indexOf('model_version');
+    const perfIdx = hdr.indexOf('performance');
+    if (bIdx >= 0 && mIdx >= 0 && perfIdx >= 0) {
+      const mapBench = {
+        'MMLU': 'mmlu',
+        'SimpleQA Verified': 'simpleqa',
+        'GPQA diamond': 'gpqa',
+        'SWE-bench verified': 'swe_bench',
+      };
+      for (let i = 1; i < pRows.length; i++) {
+        const key = mapBench[pRows[i]?.[bIdx]?.trim()];
+        const modelStr = pRows[i]?.[mIdx]?.trim();
+        const perf = Number(pRows[i]?.[perfIdx]);
+        if (!key || !modelStr || !Number.isFinite(perf)) continue;
+        const rec = getOrCreateRecord(modelStr, {});
+        const v = perf <= 1.05 ? perf * 100 : perf;
+        if (rec.epochTests[key] == null || v > rec.epochTests[key]) {
+          rec.epochTests[key] = Math.round(v * 10) / 10;
+        }
+      }
+    }
+  }
+
+  // 4. Compute raw per-category values for both providers and normalize onto unified 0-100 scale
+  const allRecords = [...byCanon.values()];
+  for (const r of allRecords) {
+    const ts = r.statsRaw;
+    const stT = r.statsTests;
+    const epT = r.epochTests;
+
+    r.statsCatRaw = {
+      global: ts.general ?? null,
+      agentic: avgNums([ts.agents, ts.tool_calling].filter((v) => v != null)),
+      coding: ts.code ?? null,
+      reasoning: avgNums([ts.reasoning, ts.math].filter((v) => v != null)),
+      // Keep TrueSkill (knowledge/science) strictly on TrueSkill scale; raw MMMLU/SimpleQA blend cleanly on % scale below
+      knowledge: avgNums([ts.knowledge, ts.science].filter((v) => v != null)),
+      multimodal: avgNums([ts.vision, ts.multimodal].filter((v) => v != null)),
+    };
+
+    const knowledgePctDirect = avgNums([stT.mmmlu, stT.simpleqa, epT.mmlu, epT.simpleqa, epT.lb_language].filter((v) => v != null));
+    r.epochCatRaw = {
+      global: epT.eci ?? null,
+      agentic: avgNums([epT.terminal_bench, epT.osworld_2].filter((v) => v != null)),
+      coding: avgNums([epT.swe_bench, epT.aider, epT.lb_coding].filter((v) => v != null)),
+      reasoning: avgNums([epT.gpqa, epT.math_5, epT.lb_reasoning, epT.lb_math].filter((v) => v != null)),
+      knowledge: knowledgePctDirect,
+      multimodal: epT.videomme ?? null,
+    };
+  }
+
+  const calibration = {};
+  for (const cat of BENCHMARK_CATEGORIES) {
+    const statsVals = allRecords.map((r) => r.statsCatRaw[cat]).filter((v) => v != null);
+    const minS = statsVals.length ? Math.min(...statsVals) : 0;
+    const maxS = statsVals.length ? Math.max(...statsVals) : 100;
+    const spanS = maxS - minS;
+
+    // Normalize LLM Stats category onto [5..98] or [0..100] linear scale
+    for (const r of allRecords) {
+      const sv = r.statsCatRaw[cat];
+      if (!r.statsNorm) r.statsNorm = {};
+      r.statsNorm[cat] = sv != null
+        ? (spanS > 1e-6 ? clampPct(((sv - minS) / spanS) * 100) : 50)
+        : null;
+    }
+
+    // Fit OLS linear regression from Epoch raw -> LLM Stats [0..100] using shared anchor models
+    const xs = [];
+    const ys = [];
+    for (const r of allRecords) {
+      if (r.statsNorm[cat] != null && r.epochCatRaw[cat] != null) {
+        xs.push(r.epochCatRaw[cat]);
+        ys.push(r.statsNorm[cat]);
+      }
+    }
+    const fit = linearFit(xs, ys);
+    const epochVals = allRecords.map((r) => r.epochCatRaw[cat]).filter((v) => v != null);
+    const minE = epochVals.length ? Math.min(...epochVals) : 0;
+    const maxE = epochVals.length ? Math.max(...epochVals) : 100;
+    const spanE = maxE - minE;
+
+    calibration[cat] = fit
+      ? { method: 'ols_anchors', anchors: fit.anchors, slope: Math.round(fit.slope * 1000) / 1000, intercept: Math.round(fit.intercept * 100) / 100 }
+      : { method: cat === 'global' ? 'minmax' : 'direct_pct', anchors: xs.length };
+
+    for (const r of allRecords) {
+      if (!r.scores) r.scores = {};
+      if (!r.scoreSource) r.scoreSource = {};
+      if (!r.scoreTooltip) r.scoreTooltip = {};
+
+      const sn = r.statsNorm[cat];
+      const er = r.epochCatRaw[cat];
+      let en = null;
+      if (er != null) {
+        if (fit) {
+          en = clampPct(fit.slope * er + fit.intercept);
+        } else if (cat === 'global' && spanE > 1e-6) {
+          en = clampPct(((er - minE) / spanE) * 100);
+        } else {
+          en = clampPct(er);
+        }
+      }
+
+      if (sn != null && en != null) {
+        r.scores[cat] = clampPct(0.65 * sn + 0.35 * en);
+        r.scoreSource[cat] = 'both';
+      } else if (sn != null) {
+        r.scores[cat] = sn;
+        r.scoreSource[cat] = 'llmstats';
+      } else if (en != null) {
+        r.scores[cat] = en;
+        r.scoreSource[cat] = 'epoch';
+      } else {
+        r.scores[cat] = null;
+        r.scoreSource[cat] = 'none';
+      }
+
+      // Build human-readable tooltip breakdown
+      const tipParts = [];
+      if (sn != null) tipParts.push(`LLM Stats (${sn}/100 norm)`);
+      if (en != null) tipParts.push(`Epoch AI (${en}/100 cal.)`);
+      if (cat === 'global' && r.epochTests.eci != null) tipParts.push(`ECI: ${r.epochTests.eci}`);
+      if (cat === 'coding') {
+        const sw = r.statsTests.swe_bench ?? r.epochTests.swe_bench;
+        if (sw != null) tipParts.push(`SWE-bench: ${sw}%`);
+        if (r.epochTests.aider != null) tipParts.push(`Aider: ${r.epochTests.aider}%`);
+        if (r.epochTests.lb_coding != null) tipParts.push(`LiveBench Code: ${r.epochTests.lb_coding}`);
+      } else if (cat === 'agentic') {
+        const tb = r.statsTests.terminal_bench ?? r.epochTests.terminal_bench;
+        if (tb != null) tipParts.push(`Terminal-Bench: ${tb}%`);
+        if (r.statsTests.osworld != null || r.epochTests.osworld_2 != null) tipParts.push(`OSWorld: ${r.statsTests.osworld ?? r.epochTests.osworld_2}%`);
+        if (r.statsTests.toolathlon != null) tipParts.push(`Toolathlon: ${r.statsTests.toolathlon}%`);
+      } else if (cat === 'reasoning') {
+        const gp = r.statsTests.gpqa ?? r.epochTests.gpqa;
+        if (gp != null) tipParts.push(`GPQA Diamond: ${gp}%`);
+        if (r.statsTests.hle != null) tipParts.push(`HLE: ${r.statsTests.hle}%`);
+        if (r.epochTests.math_5 != null) tipParts.push(`MATH L5: ${r.epochTests.math_5}%`);
+      } else if (cat === 'knowledge') {
+        const sq = r.statsTests.simpleqa ?? r.epochTests.simpleqa;
+        if (sq != null) tipParts.push(`SimpleQA: ${sq}%`);
+        const mm = r.statsTests.mmmlu ?? r.epochTests.mmlu;
+        if (mm != null) tipParts.push(`MMLU: ${mm}%`);
+      } else if (cat === 'multimodal') {
+        if (r.statsTests.mmmu != null) tipParts.push(`MMMU: ${r.statsTests.mmmu}%`);
+        if (r.statsTests.mmmu_pro != null) tipParts.push(`MMMU-Pro: ${r.statsTests.mmmu_pro}%`);
+        if (r.epochTests.videomme != null) tipParts.push(`Video-MME: ${r.epochTests.videomme}%`);
+      }
+      r.scoreTooltip[cat] = tipParts.join(' · ');
+    }
+  }
+
+  const entries = allRecords.map((r) => ({
+    canonicalId: r.canonicalId,
+    displayName: r.displayName,
+    organization: r.organization,
+    organizationId: r.organizationId,
+    accessibility: r.accessibility,
+    params: r.params,
+    context: r.context,
+    multimodal: r.multimodal,
+    releaseDate: r.releaseDate,
+    scores: r.scores,
+    scoreSource: r.scoreSource,
+    scoreTooltip: r.scoreTooltip,
+  }));
+
+  return {
+    syncedAt,
+    ttlMs: BENCHMARKS_TTL_MS,
+    statsCount: modelsFull.length,
+    epochCount: epochCsvMap ? Object.keys(epochCsvMap).length : 0,
+    totalEntries: entries.length,
+    calibration,
+    entries,
+  };
+}
+
+let inMemoryBenchmarks = null;
+let benchmarksRefreshPromise = null;
+
+function loadBenchmarksCacheFromDisk() {
+  if (inMemoryBenchmarks) return inMemoryBenchmarks;
+  try {
+    if (fs.existsSync(BENCHMARKS_CACHE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(BENCHMARKS_CACHE_PATH, 'utf8'));
+      if (parsed && Array.isArray(parsed.entries)) {
+        inMemoryBenchmarks = parsed;
+        return parsed;
+      }
+    }
+  } catch (err) {
+    console.warn('[Benchmarks] Lettura cache su disco fallita:', err.message);
+  }
+  return null;
+}
+
+async function fetchLiveBenchmarksSnapshot() {
+  const WANTED_EPOCH_FILES = new Set([
+    'epoch_capabilities_index/eci_scores.csv',
+    'epoch_capabilities_index/processed_data_for_eci.csv',
+    'swe_bench_verified.csv',
+    'aider_polyglot_external.csv',
+    'terminalbench_external.csv',
+    'osworld_2_external.csv',
+    'gpqa_diamond.csv',
+    'math_level_5.csv',
+    'mmlu_external.csv',
+    'simpleqa_verified.csv',
+    'video_mme_external.csv',
+    'live_bench_external.csv',
+  ]);
+
+  const [fullRes, compactRes, epochRes] = await Promise.all([
+    fetch('https://api.llm-stats.com/leaderboard/models/full', { signal: AbortSignal.timeout(25000) }),
+    fetch('https://api.llm-stats.com/leaderboard/indexes/compact', { signal: AbortSignal.timeout(25000) }),
+    fetch('https://epoch.ai/data/benchmark_data.zip', { signal: AbortSignal.timeout(35000) }),
+  ]);
+
+  const modelsFull = fullRes.ok ? await fullRes.json() : [];
+  const compactIndexes = compactRes.ok ? await compactRes.json() : {};
+  let epochCsvMap = {};
+  if (epochRes.ok) {
+    const zipBuf = Buffer.from(await epochRes.arrayBuffer());
+    epochCsvMap = readZipCsvMap(zipBuf, WANTED_EPOCH_FILES);
+  }
+  if (!modelsFull.length && !Object.keys(epochCsvMap).length) {
+    throw new Error('Impossibile recuperare i dati sia da LLM Stats che da Epoch AI');
+  }
+
+  const snapshot = buildBenchmarksSnapshot({ modelsFull, compactIndexes, epochCsvMap });
+  inMemoryBenchmarks = snapshot;
+  try {
+    const dir = path.dirname(BENCHMARKS_CACHE_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(BENCHMARKS_CACHE_PATH, JSON.stringify(snapshot), 'utf8');
+  } catch (err) {
+    console.warn('[Benchmarks] Impossibile salvare benchmarks-cache.json:', err.message);
+  }
+  return snapshot;
+}
+
+async function ensureBenchmarksSnapshot(force = false) {
+  if (!force) {
+    const cached = loadBenchmarksCacheFromDisk();
+    if (cached) {
+      const ageMs = Date.now() - Date.parse(cached.syncedAt || 0);
+      if (Number.isFinite(ageMs) && ageMs > BENCHMARKS_TTL_MS && !benchmarksRefreshPromise) {
+        benchmarksRefreshPromise = fetchLiveBenchmarksSnapshot()
+          .catch((e) => console.warn('[Benchmarks] Refresh background fallito:', e.message))
+          .finally(() => { benchmarksRefreshPromise = null; });
+      }
+      return { snapshot: cached, stale: ageMs > BENCHMARKS_TTL_MS, error: null };
+    }
+  }
+  if (!benchmarksRefreshPromise) {
+    benchmarksRefreshPromise = fetchLiveBenchmarksSnapshot().finally(() => { benchmarksRefreshPromise = null; });
+  }
+  try {
+    const snapshot = await benchmarksRefreshPromise;
+    return { snapshot, stale: false, error: null };
+  } catch (err) {
+    const fallback = loadBenchmarksCacheFromDisk();
+    return { snapshot: fallback, stale: true, error: err.message };
+  }
+}
+
+function matchModelsWithBenchmarks(dbModels, snapshot) {
+  const index = new Map();
+  for (const entry of snapshot?.entries || []) {
+    for (const k of normalizeBenchmarkKeys(entry.canonicalId)) {
+      if (!index.has(k)) index.set(k, entry);
+    }
+    if (entry.displayName) {
+      for (const k of normalizeBenchmarkKeys(entry.displayName)) {
+        if (!index.has(k)) index.set(k, entry);
+      }
+    }
+  }
+
+  const models = (dbModels || []).map((m) => {
+    let matched = null;
+    for (const k of normalizeBenchmarkKeys(m.modelId)) {
+      if (index.has(k)) {
+        matched = index.get(k);
+        break;
+      }
+    }
+    if (!matched && m.displayName) {
+      for (const k of normalizeBenchmarkKeys(m.displayName)) {
+        if (index.has(k)) {
+          matched = index.get(k);
+          break;
+        }
+      }
+    }
+
+    const maker = inferModelMaker(m.platform, m.modelId, matched?.organizationId || matched?.organization);
+    const scores = {
+      freellmapi: m.freellmapiIntel ?? null,
+      global: matched?.scores?.global ?? null,
+      agentic: matched?.scores?.agentic ?? null,
+      coding: matched?.scores?.coding ?? null,
+      reasoning: matched?.scores?.reasoning ?? null,
+      knowledge: matched?.scores?.knowledge ?? null,
+      multimodal: matched?.scores?.multimodal ?? null,
+    };
+    const scoreTooltip = {
+      freellmapi: `FreeLLMAPI: fascia ${m.sizeLabel || 'N/D'} · rank #${m.intelligenceRank ?? '?'}` + (m.freellmapiIntel != null ? ` (${m.freellmapiIntel}%)` : ''),
+      ...(matched?.scoreTooltip || {}),
+    };
+
+    return {
+      platform: m.platform,
+      modelId: m.modelId,
+      displayName: m.displayName || matched?.displayName || m.modelId,
+      officialName: matched?.displayName || null,
+      maker,
+      organization: matched?.organization || null,
+      inChain: Boolean(m.inChain),
+      hasKey: m.hasKey !== false,
+      priority: m.priority ?? 999,
+      sizeLabel: m.sizeLabel || '',
+      intelligenceRank: m.intelligenceRank ?? 999,
+      contextWindow: m.contextWindow || matched?.context || null,
+      params: matched?.params || null,
+      multimodal: Boolean(m.supportsVision || matched?.multimodal),
+      supportsTools: Boolean(m.supportsTools),
+      accessibility: matched?.accessibility || null,
+      avgLatencyMs: m.avgLatencyMs ?? null,
+      latencySamples: m.latencySamples ?? 0,
+      matched: Boolean(matched),
+      scoreSource: matched?.scoreSource || {},
+      scoreTooltip,
+      scores,
+    };
+  });
+
+  const withKey = models.length;
+  const inChainCount = models.filter((m) => m.inChain).length;
+  const matchedCount = models.filter((m) => m.matched).length;
+  return {
+    syncedAt: snapshot?.syncedAt || null,
+    totalEntries: snapshot?.totalEntries || 0,
+    calibration: snapshot?.calibration || {},
+    summary: { withKey, inChainCount, matchedCount },
+    models,
+  };
+}
+
 // Zero-dependency native HTTP server
 const server = http.createServer((req, res) => {
   // CORS Headers
@@ -1656,6 +2421,30 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // 8. GET /api/benchmarks (protetto)
+  if (req.method === 'GET' && url.pathname === '/api/benchmarks') {
+    (async () => {
+      const dbData = queryDatabase({ range: '30d' });
+      const dbModels = dbData.tokenUsage?.models || [];
+      const { snapshot, stale, error } = await ensureBenchmarksSnapshot(false);
+      const payload = matchModelsWithBenchmarks(dbModels, snapshot);
+      sendJson(200, { ...payload, stale, error, connected: dbData.connected });
+    })().catch((err) => sendJson(500, { error: 'Errore benchmarks', details: err.message }));
+    return;
+  }
+
+  // 9. POST /api/benchmarks/refresh (protetto)
+  if (req.method === 'POST' && url.pathname === '/api/benchmarks/refresh') {
+    (async () => {
+      const dbData = queryDatabase({ range: '30d' });
+      const dbModels = dbData.tokenUsage?.models || [];
+      const { snapshot, stale, error } = await ensureBenchmarksSnapshot(true);
+      const payload = matchModelsWithBenchmarks(dbModels, snapshot);
+      sendJson(error && !snapshot ? 502 : 200, { ...payload, stale, error, connected: dbData.connected });
+    })().catch((err) => sendJson(500, { error: 'Errore aggiornamento benchmarks', details: err.message }));
+    return;
+  }
+
   // 404 Fallback
   sendJson(404, { error: 'Endpoint non trovato' });
 });
@@ -1684,4 +2473,8 @@ export {
   pacificMidnight,
   inferPoolForPlatform,
   resolveResetSchedule,
+  normalizeBenchmarkKeys,
+  inferModelMaker,
+  buildBenchmarksSnapshot,
+  matchModelsWithBenchmarks,
 };
