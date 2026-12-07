@@ -44,6 +44,7 @@
     }
 
     :root {
+      color-scheme: light;
       --background: oklch(0.995 0 0);
       --foreground: oklch(0.18 0 0);
       --card: oklch(1 0 0);
@@ -67,6 +68,7 @@
     }
 
     .dark {
+      color-scheme: dark;
       --background: oklch(0.135 0 0);
       --foreground: oklch(0.98 0 0);
       --card: oklch(0.175 0 0);
@@ -92,6 +94,11 @@
     @layer base {
       * {
         border-color: var(--border);
+        scrollbar-width: thin;
+        scrollbar-color: oklch(0.76 0 0) transparent;
+      }
+      .dark * {
+        scrollbar-color: oklch(0.30 0 0) transparent;
       }
       html {
         font-family: var(--font-sans);
@@ -105,6 +112,28 @@
         color: var(--foreground);
         font-feature-settings: 'ss01', 'cv11', 'tnum';
       }
+    }
+
+    /* Sleek thin FreeLLMAPI-matched scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background-color: oklch(0.76 0 0);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background-color: oklch(0.60 0 0);
+    }
+    .dark ::-webkit-scrollbar-thumb {
+      background-color: oklch(0.30 0 0);
+    }
+    .dark ::-webkit-scrollbar-thumb:hover {
+      background-color: oklch(0.42 0 0);
     }
 
     /* Monochrome switch matching FreeLLMAPI ui/switch.tsx */
@@ -266,6 +295,11 @@
             <span class="font-mono text-[11px] text-muted-foreground" id="db-status-text">Connessione...</span>
           </div>
 
+          <button type="button" id="manual-refresh-btn" onclick="manualRefresh()" title="Aggiorna ora"
+            class="inline-flex size-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
+            <svg id="manual-refresh-icon" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          </button>
+
           <button type="button" onclick="toggleTheme()" title="Cambia tema"
             class="inline-flex size-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
             <svg id="theme-icon-sun" class="size-4 hidden dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
@@ -379,11 +413,25 @@
           <!-- Model Breakdown Toolbar & Table -->
           <div class="pt-2 border-t space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span id="model-table-caption" class="text-xs font-medium text-muted-foreground">Dettaglio Modelli Attivi</span>
-              <div class="inline-flex gap-1 rounded-xl border p-0.5 bg-background/50" role="group" aria-label="Filtro modelli">
-                <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-filter="all" onclick="setModelFilter('all')">Tutti</button>
-                <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="used" onclick="setModelFilter('used')">Con traffico</button>
-                <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="limited" onclick="setModelFilter('limited')">Con limiti</button>
+              <div class="flex flex-wrap items-center gap-2">
+                <span id="model-table-caption" class="text-xs font-medium text-muted-foreground">Dettaglio Modelli Attivi</span>
+                <button type="button" id="provider-filter-chip" onclick="selectProviderFilter('')"
+                  class="hidden items-center gap-1 rounded-4xl border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted transition-colors cursor-pointer">
+                  <span id="provider-filter-chip-label">Provider</span>
+                  <span class="text-muted-foreground">&times;</span>
+                </button>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" id="chain-only-btn" onclick="toggleChainOnly()"
+                  class="rounded-xl border px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted"
+                  title="Mostra solo modelli attivi nella catena di fallback">
+                  Solo in catena
+                </button>
+                <div class="inline-flex gap-1 rounded-xl border p-0.5 bg-background/50" role="group" aria-label="Filtro modelli">
+                  <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-filter="all" onclick="setModelFilter('all')">Tutti</button>
+                  <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="used" onclick="setModelFilter('used')">Con traffico</button>
+                  <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="limited" onclick="setModelFilter('limited')">Con limiti</button>
+                </div>
               </div>
             </div>
 
@@ -652,12 +700,16 @@
 
           <!-- Recent Attempts -->
           <section class="rounded-3xl border bg-card overflow-hidden">
-            <div class="px-4 py-3 border-b flex items-center justify-between gap-2">
+            <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
               <h2 class="flex items-center gap-2 text-sm font-medium">
                 <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>
                 Registro Tentativi Recenti
               </h2>
-              <span class="text-[11px] font-mono text-muted-foreground">Live SQLite</span>
+              <div class="inline-flex gap-1 rounded-xl border p-0.5 bg-background/50" role="group" aria-label="Filtro tentativi">
+                <button type="button" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-afilter="all" onclick="setAttemptFilter('all')">Tutti</button>
+                <button type="button" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-afilter="errors" onclick="setAttemptFilter('errors')">Errori / 429</button>
+                <button type="button" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-afilter="inplace" onclick="setAttemptFilter('inplace')">In-place</button>
+              </div>
             </div>
             <div class="p-4 overflow-x-auto max-h-[460px] overflow-y-auto">
               <table class="w-full text-left text-xs tabular-nums">
@@ -768,6 +820,17 @@
     let activeTab = localStorage.getItem('fllm_console_tab') || 'overview';
     let analyticsRange = localStorage.getItem('fllm_console_range') || '24h';
     let modelFilterMode = localStorage.getItem('fllm_console_model_filter') || 'all';
+    let selectedProviderFilter = localStorage.getItem('fllm_console_provider_filter') || '';
+    let onlyInChain = localStorage.getItem('fllm_console_chain_only') === '1';
+    let attemptFilterMode = localStorage.getItem('fllm_console_attempt_filter') || 'all';
+    let modelSort = (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem('fllm_console_model_sort') || '{}');
+        return { col: raw.col || 'default', dir: raw.dir === 'asc' ? 'asc' : 'desc' };
+      } catch {
+        return { col: 'default', dir: 'desc' };
+      }
+    })();
     let legendExpanded = false;
     let lastDbPayload = null;
 
@@ -775,6 +838,7 @@
       const saved = localStorage.getItem('fllm_console_theme');
       const isDark = saved ? saved === 'dark' : true;
       document.documentElement.classList.toggle('dark', isDark);
+      document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
     }
     initTheme();
 
@@ -782,6 +846,7 @@
       const html = document.documentElement;
       const nextDark = !html.classList.contains('dark');
       html.classList.toggle('dark', nextDark);
+      html.style.colorScheme = nextDark ? 'dark' : 'light';
       localStorage.setItem('fllm_console_theme', nextDark ? 'dark' : 'light');
     }
 
@@ -828,6 +893,99 @@
       if (lastDbPayload?.tokenUsage) {
         renderTokenUsage(lastDbPayload.tokenUsage);
       }
+    }
+
+    function selectProviderFilter(platform) {
+      selectedProviderFilter = (selectedProviderFilter === platform) ? '' : (platform || '');
+      localStorage.setItem('fllm_console_provider_filter', selectedProviderFilter);
+      updateProviderChipUi();
+      if (lastDbPayload?.tokenUsage) {
+        renderTokenUsage(lastDbPayload.tokenUsage);
+      }
+    }
+
+    function updateProviderChipUi() {
+      const chip = document.getElementById('provider-filter-chip');
+      const lbl = document.getElementById('provider-filter-chip-label');
+      if (!chip || !lbl) return;
+      if (selectedProviderFilter) {
+        chip.classList.remove('hidden');
+        chip.classList.add('inline-flex');
+        lbl.innerText = `Provider: ${shortProviderName(selectedProviderFilter)}`;
+      } else {
+        chip.classList.add('hidden');
+        chip.classList.remove('inline-flex');
+      }
+    }
+
+    function toggleChainOnly() {
+      onlyInChain = !onlyInChain;
+      localStorage.setItem('fllm_console_chain_only', onlyInChain ? '1' : '0');
+      updateChainOnlyUi();
+      if (lastDbPayload?.tokenUsage) {
+        renderTokenUsage(lastDbPayload.tokenUsage);
+      }
+    }
+
+    function updateChainOnlyUi() {
+      const btn = document.getElementById('chain-only-btn');
+      if (!btn) return;
+      btn.className = 'rounded-xl border px-2.5 py-1 text-[11px] transition-colors cursor-pointer ' +
+        (onlyInChain ? 'bg-foreground text-background font-medium border-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
+    }
+
+    function setAttemptFilter(mode) {
+      if (!['all', 'errors', 'inplace'].includes(mode)) mode = 'all';
+      attemptFilterMode = mode;
+      localStorage.setItem('fllm_console_attempt_filter', mode);
+      document.querySelectorAll('.attempt-filter-btn').forEach((btn) => {
+        const active = btn.dataset.afilter === mode;
+        btn.className = 'attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer ' +
+          (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
+      });
+      if (lastDbPayload) {
+        renderTelemetry(lastDbPayload);
+      }
+    }
+
+    function toggleModelSort(col) {
+      if (modelSort.col === col) {
+        if (modelSort.dir === 'desc') modelSort = { col, dir: 'asc' };
+        else modelSort = { col: 'default', dir: 'desc' };
+      } else {
+        modelSort = { col, dir: col === 'name' ? 'asc' : 'desc' };
+      }
+      localStorage.setItem('fllm_console_model_sort', JSON.stringify(modelSort));
+      if (lastDbPayload?.tokenUsage) {
+        renderTokenUsage(lastDbPayload.tokenUsage);
+      }
+    }
+
+    function sortHeaderHtml(col, label, alignRight = false) {
+      const active = modelSort.col === col;
+      const arrow = active ? (modelSort.dir === 'asc' ? ' ↑' : ' ↓') : '';
+      return `<button type="button" onclick="toggleModelSort('${col}')" class="inline-flex items-center gap-0.5 hover:text-foreground transition-colors cursor-pointer ${alignRight ? 'ml-auto' : ''} ${active ? 'text-foreground font-semibold' : ''}">${label}${arrow}</button>`;
+    }
+
+    function parseSqliteUtcMs(raw) {
+      if (!raw) return null;
+      const s = String(raw).trim();
+      if (!s) return null;
+      const iso = s.includes('T')
+        ? (/(?:Z|[+-]\d{2}:?\d{2})$/.test(s) ? s : `${s}Z`)
+        : `${s.replace(' ', 'T')}Z`;
+      const ms = Date.parse(iso);
+      return Number.isFinite(ms) ? ms : null;
+    }
+
+    function formatUtcToLocalTime(raw) {
+      const ms = parseSqliteUtcMs(raw);
+      return ms != null ? new Date(ms).toLocaleTimeString() : '-';
+    }
+
+    function formatUtcToLocalDateTime(raw) {
+      const ms = parseSqliteUtcMs(raw);
+      return ms != null ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
     }
 
     function shortProviderName(platform) {
@@ -950,6 +1108,9 @@
       switchTab(activeTab);
       setAnalyticsRangeOnlyUi(analyticsRange);
       setModelFilter(modelFilterMode);
+      updateProviderChipUi();
+      updateChainOnlyUi();
+      setAttemptFilter(attemptFilterMode);
     }
 
     function setAnalyticsRangeOnlyUi(range) {
@@ -1154,6 +1315,63 @@
       return lines.join('\n');
     }
 
+    function filterAndSortModels(models, viewMode) {
+      let filtered = models.slice();
+      if (selectedProviderFilter) {
+        filtered = filtered.filter((m) => m.platform === selectedProviderFilter);
+      }
+      if (onlyInChain) {
+        filtered = filtered.filter((m) => Boolean(m.inChain));
+      }
+      if (viewMode === '30d') {
+        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.used || 0) > 0 || (m.rpdUsed || 0) > 0);
+        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => (m.budget > 0 || (m.monthlyReqBudget ?? 0) > 0) && !m.isAliasDuplicate);
+      } else if (viewMode === '7d') {
+        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.weeklyTokUsed || 0) > 0 || (m.weeklyReqUsed || 0) > 0);
+        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => ((m.weeklyTokenBudget || 0) > 0 || (m.weeklyReqBudget ?? 0) > 0) && !m.isAliasDuplicate);
+      } else {
+        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.tpdUsed || 0) > 0 || (m.rpdUsed || 0) > 0 || (m.rpmUsed || 0) > 0 || (m.tpmUsed || 0) > 0);
+        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => (m.dailyTokenBudget || 0) > 0 || (m.scaledRpdLimit || 0) > 0);
+      }
+
+      if (modelSort.col !== 'default') {
+        const dir = modelSort.dir === 'asc' ? 1 : -1;
+        const valOf = (m) => {
+          switch (modelSort.col) {
+            case 'name': return String(m.displayName || '');
+            case 'm_used': return Number(m.used || 0);
+            case 'm_rem': return m.budget > 0 ? Number(m.monthlyRemaining ?? 0) : (m.monthlyReqRemaining ?? -1);
+            case 'w_used': return Number(m.weeklyTokUsed || 0);
+            case 'w_budget': return Number(m.weeklyTokenBudget || 0);
+            case 'used': return Number(m.tpdUsed || 0);
+            case 'rem': return (m.scaledTpdLimit > 0 || m.dailyTokenBudget > 0) ? Number(m.dailyTokenRemaining ?? 0) : -1;
+            case 'rpd': return Number(m.rpdUsed || 0);
+            default: return 0;
+          }
+        };
+        filtered.sort((a, b) => {
+          const va = valOf(a);
+          const vb = valOf(b);
+          if (typeof va === 'string' && typeof vb === 'string') {
+            return dir * va.localeCompare(vb);
+          }
+          if (va !== vb) return dir * (va - vb);
+          return String(a.displayName || '').localeCompare(String(b.displayName || ''));
+        });
+      }
+      return filtered;
+    }
+
+    function providerCardAttrs(platform, tipText) {
+      const selected = selectedProviderFilter === platform;
+      const dimmed = selectedProviderFilter && !selected;
+      const ringCls = selected
+        ? 'border-foreground/70 ring-2 ring-foreground/25 bg-background'
+        : (dimmed ? 'bg-background/40 opacity-60 hover:opacity-100 hover:border-foreground/30' : 'bg-background/50 hover:border-foreground/35');
+      const safeArg = escapeHtml(JSON.stringify(platform));
+      return `role="button" tabindex="0" onclick="selectProviderFilter(${safeArg})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectProviderFilter(${safeArg})}" class="flex flex-col gap-1.5 rounded-2xl border px-3 py-2.5 text-xs tabular-nums cursor-pointer transition-all text-left ${ringCls}" title="${escapeHtml(tipText)}"`;
+    }
+
     function renderTokenUsage(tokenUsage) {
       const titleEl = document.getElementById('quota-section-title');
       const modeBadgeEl = document.getElementById('quota-mode-badge');
@@ -1165,17 +1383,17 @@
       const captionEl = document.getElementById('model-table-caption');
       const unpubEl = document.getElementById('budget-unpublished-note');
 
-      const isMonthlyView = analyticsRange === '30d';
+      const viewMode = analyticsRange === '30d' ? '30d' : (analyticsRange === '7d' ? '7d' : '24h');
 
       if (titleEl) {
-        titleEl.innerText = isMonthlyView
+        titleEl.innerText = viewMode === '30d'
           ? 'Quote Mensili Ricalcolate (Pool Deduplicati)'
-          : 'Quote Operative di Oggi (RPD · TPD · Rate)';
+          : (viewMode === '7d' ? 'Quote & Consumi Settimanali (7d)' : 'Quote Operative di Oggi (RPD · TPD · Rate)');
       }
       if (modeBadgeEl) {
-        modeBadgeEl.innerText = isMonthlyView
+        modeBadgeEl.innerText = viewMode === '30d'
           ? 'Mese corrente (30d)'
-          : (analyticsRange === '7d' ? 'Quote: Oggi · Grafici: 7d' : 'Oggi · Live');
+          : (viewMode === '7d' ? 'Ultimi 7 giorni' : 'Oggi · Live');
       }
 
       if (!tokenUsage) {
@@ -1196,6 +1414,7 @@
       const providers = tokenUsage.providers || [];
       const models = tokenUsage.models || [];
       const daily = tokenUsage.daily || {};
+      const weekly = tokenUsage.weekly || {};
       const locale = navigator.language || 'it-IT';
       const numFmt = new Intl.NumberFormat(locale);
 
@@ -1203,7 +1422,9 @@
       const daysInMonth = Number(cal.daysInMonth || 30);
       const remainingDaysInc = Number(cal.remainingDaysInclusive || daysInMonth);
 
-      if (isMonthlyView) {
+      const filtered = filterAndSortModels(models, viewMode);
+
+      if (viewMode === '30d') {
         // ── 30d RECALCULATED MONTHLY VIEW (use-it-or-lose-it remaining) ──────
         const totalBudget = Number(tokenUsage.totalBudget || 0);
         const cappedUsed = pools.filter((p) => p.budget > 0).reduce((s, p) => s + Math.min(p.budget, p.used), 0);
@@ -1293,8 +1514,9 @@
               ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
               : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
 
+            const tip = `${shortProviderName(p.platform)} · ${p.isSharedPool ? 'pool condiviso account' : 'somma per modello'} · clicca per filtrare`;
             return `
-              <div class="flex flex-col gap-1.5 rounded-2xl border bg-background/50 px-3 py-2.5 text-xs tabular-nums" title="${escapeHtml(shortProviderName(p.platform))} · ${p.isSharedPool ? 'pool condiviso account' : 'somma per modello'}">
+              <div ${providerCardAttrs(p.platform, tip)}>
                 <div class="flex items-center justify-between gap-2 min-w-0">
                   <div class="flex items-center gap-1.5 min-w-0">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
@@ -1320,17 +1542,13 @@
           }).join('');
         }
 
-        // Monthly Model Table (recalculated remaining, Opzione A RPD capacity, catalog hover)
-        let filtered = models.slice();
-        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.used || 0) > 0 || (m.rpdUsed || 0) > 0);
-        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => (m.budget > 0 || (m.monthlyReqBudget ?? 0) > 0) && !m.isAliasDuplicate);
-
+        // Monthly Model Table
         if (captionEl) captionEl.innerText = `Modelli Mensili (${filtered.length} · ${remainingDaysInc}g/${daysInMonth}g)`;
         theadEl.innerHTML = `
           <tr>
-            <th class="py-2 pl-3 pr-2">Modello</th>
-            <th class="py-2 px-2">Usati Mese</th>
-            <th class="py-2 px-2">Spendibili / Mese</th>
+            <th class="py-2 pl-3 pr-2">${sortHeaderHtml('name', 'Modello')}</th>
+            <th class="py-2 px-2">${sortHeaderHtml('m_used', 'Usati Mese')}</th>
+            <th class="py-2 px-2">${sortHeaderHtml('m_rem', 'Spendibili / Mese')}</th>
             <th class="py-2 px-2">Origine Limite</th>
             <th class="py-2 pl-2 pr-3 text-right">Reset</th>
           </tr>
@@ -1353,6 +1571,9 @@
             const aliasTag = m.isAliasDuplicate
               ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Alias -latest già contato nel modello principale (escluso dal totale)">alias dedup</span>'
               : (m.isSharedPool ? '<span class="rounded-4xl bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Condivide lo stesso pool del provider">pool</span>' : '');
+            const chainTag = !m.inChain
+              ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground/80" title="Modello non presente nella catena fallback attiva">off catena</span>'
+              : '';
 
             let budgetCell;
             let rowKind = m.monthlyBudgetKind;
@@ -1385,7 +1606,7 @@
                     <span class="font-medium truncate max-w-[200px]">${escapeHtml(m.displayName)}</span>
                     ${overrideDot}
                     <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
-                    ${aliasTag}
+                    ${aliasTag}${chainTag}
                   </div>
                 </td>
                 <td class="py-2 px-2 font-mono text-muted-foreground">${used > 0 ? formatTokens(used) : '0'}</td>
@@ -1402,8 +1623,203 @@
         if (unpubCount > 0) {
           unpubEl.innerText = `+ ${unpubCount} modell${unpubCount === 1 ? 'o' : 'i'} senza limiti TPD/RPD né budget mensile nel database (free · ∞)`;
         }
+      } else if (viewMode === '7d') {
+        // ── 7d WEEKLY CONSUMPTION & CAPACITY VIEW ─────────────────────────────
+        const totalTokUsed = Number(weekly.totalTokensUsedAll || 0);
+        const totalTokBudget = Number(weekly.totalTokenBudget || 0);
+        const totalReqUsed = Number(weekly.totalReqUsedAll || 0);
+        const totalReqBudget = Number(weekly.totalReqBudget || 0);
+
+        if (totalTokUsed > 0 || totalTokBudget > 0 || totalReqUsed > 0) {
+          let html = `<span class="text-foreground font-medium">${formatTokens(totalTokUsed)}</span> tok usati (7g)`;
+          if (totalTokBudget > 0) {
+            const pct = Math.min(100, Math.round((totalTokUsed / totalTokBudget) * 100));
+            html += `<span class="mx-1.5">·</span>${pct}% di ${formatTokens(totalTokBudget)} cap. 7g`;
+          }
+          if (totalReqUsed > 0 || totalReqBudget > 0) {
+            html += `<span class="mx-1.5">·</span><span class="font-mono">${numFmt.format(totalReqUsed)}${totalReqBudget > 0 ? '/' + numFmt.format(totalReqBudget) : ''} req</span>`;
+          }
+          headerEl.innerHTML = html;
+        } else {
+          headerEl.innerText = 'Nessun consumo registrato negli ultimi 7 giorni';
+        }
+
+        // Stacked bar: actual 7d token usage distribution if > 0, else 7d capacity distribution
+        if (totalTokUsed > 0) {
+          barEl.classList.remove('hidden');
+          const segs = providers
+            .filter((p) => (p.weeklyTokUsed || 0) > 0)
+            .sort((a, b) => (b.weeklyTokUsed || 0) - (a.weeklyTokUsed || 0))
+            .map((p) => {
+              const pct = (p.weeklyTokUsed / totalTokUsed) * 100;
+              if (pct <= 0) return '';
+              const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+              return `<div title="${escapeHtml(shortProviderName(p.platform))}: ${formatTokens(p.weeklyTokUsed)} tok (${pct.toFixed(1)}%) · ${numFmt.format(p.weeklyReqUsed || 0)} req negli ultimi 7g" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
+            })
+            .join('');
+          barEl.title = 'Distribuzione token consumati negli ultimi 7 giorni per provider';
+          barEl.innerHTML = segs;
+        } else if (totalTokBudget > 0) {
+          barEl.classList.remove('hidden');
+          const segs = providers
+            .filter((p) => (p.weeklyTokenBudget || 0) > 0)
+            .sort((a, b) => (b.weeklyTokenBudget || 0) - (a.weeklyTokenBudget || 0))
+            .map((p) => {
+              const pct = (p.weeklyTokenBudget / totalTokBudget) * 100;
+              if (pct <= 0) return '';
+              const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+              return `<div class="opacity-65" title="${escapeHtml(shortProviderName(p.platform))}: capacità 7g ${formatTokens(p.weeklyTokenBudget)}" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
+            })
+            .join('');
+          barEl.title = 'Distribuzione capacità settimanale teorica (7 × quota giornaliera)';
+          barEl.innerHTML = segs;
+        } else {
+          barEl.classList.add('hidden');
+          barEl.innerHTML = '';
+        }
+
+        if (providers.length === 0) {
+          provEl.innerHTML = '<div class="text-xs text-muted-foreground py-2">Nessun provider attivo nel profilo corrente.</div>';
+        } else {
+          const sortedWeekly = providers.slice().sort(
+            (a, b) => (b.weeklyTokUsed || 0) - (a.weeklyTokUsed || 0)
+              || (b.weeklyReqUsed || 0) - (a.weeklyReqUsed || 0)
+              || (b.weeklyTokenBudget || 0) - (a.weeklyTokenBudget || 0)
+              || a.platform.localeCompare(b.platform),
+          );
+          provEl.innerHTML = sortedWeekly.map((p) => {
+            const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+            const cdCount = Number(p.activeCooldowns || 0);
+            const healthyKeys = Number(p.healthyKeys || 0);
+            const totalKeys = Number(p.totalKeys || 0);
+            const keyDot = cdCount > 0 ? 'bg-amber-500' : (healthyKeys > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40');
+            const wTok = Number(p.weeklyTokUsed || 0);
+            const wTokCap = Number(p.weeklyTokenBudget || 0);
+            const wReq = Number(p.weeklyReqUsed || 0);
+            const wReqCap = Number(p.weeklyReqBudget || 0);
+
+            const tokHtml = wTokCap > 0
+              ? `<span><span class="font-mono text-foreground">${formatTokens(wTok)}</span><span class="mx-0.5">/</span><span class="font-mono">${formatTokens(wTokCap)}</span></span>`
+              : `<span class="font-mono text-foreground">${wTok > 0 ? formatTokens(wTok) + ' tok' : '0 tok'}</span>`;
+            const reqHtml = wReqCap > 0
+              ? `<span class="font-mono shrink-0">${numFmt.format(wReq)}/${numFmt.format(wReqCap)} req</span>`
+              : `<span class="font-mono shrink-0">${numFmt.format(wReq)} req</span>`;
+
+            let barPct = null;
+            if (wTokCap > 0) barPct = Math.min(100, (wTok / wTokCap) * 100);
+            else if (wReqCap > 0) barPct = Math.min(100, (wReq / wReqCap) * 100);
+
+            const cooldownBadge = cdCount > 0
+              ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
+              : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
+
+            const tip = `${shortProviderName(p.platform)} · ultimi 7 giorni · clicca per filtrare`;
+            return `
+              <div ${providerCardAttrs(p.platform, tip)}>
+                <div class="flex items-center justify-between gap-2 min-w-0">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                    <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
+                    <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
+                  </div>
+                  <span class="text-[10px] font-mono text-muted-foreground shrink-0">7d</span>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <div class="flex items-center gap-1.5 min-w-0">${tokHtml}</div>
+                  ${reqHtml}
+                </div>
+                ${barPct !== null ? `
+                  <div class="h-1 w-full rounded-full bg-muted overflow-hidden">
+                    <div class="h-full rounded-full transition-all duration-300" style="width:${barPct.toFixed(1)}%;background-color:${barPct >= 90 ? 'var(--destructive)' : color}"></div>
+                  </div>` : ''}
+                <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
+                  <span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full ${keyDot}"></span>${healthyKeys}/${totalKeys} chiavi</span>
+                  ${cooldownBadge}
+                </div>
+              </div>
+            `;
+          }).join('');
+        }
+
+        if (captionEl) captionEl.innerText = `Modelli Settimana 7d (${filtered.length})`;
+        theadEl.innerHTML = `
+          <tr>
+            <th class="py-2 pl-3 pr-2">${sortHeaderHtml('name', 'Modello')}</th>
+            <th class="py-2 px-2">${sortHeaderHtml('w_used', 'Usati 7g')}</th>
+            <th class="py-2 px-2">${sortHeaderHtml('w_budget', 'Cap. 7g (×7)')}</th>
+            <th class="py-2 px-2">Richieste 7g</th>
+            <th class="py-2 pl-2 pr-3 text-right">${sortHeaderHtml('rpd', 'RPD Oggi', true)}</th>
+          </tr>
+        `;
+
+        if (filtered.length === 0) {
+          tbodyEl.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro.</td></tr>';
+        } else {
+          tbodyEl.innerHTML = filtered.map((m) => {
+            const color = PLATFORM_COLORS[m.platform] || '#94a3b8';
+            const wTok = Number(m.weeklyTokUsed || 0);
+            const wCap = Number(m.weeklyTokenBudget || 0);
+            const wReq = Number(m.weeklyReqUsed || 0);
+            const wReqCap = m.weeklyReqBudget != null ? Number(m.weeklyReqBudget) : null;
+            const modelTip = buildModelTooltip(m, numFmt);
+            const overrideDot = m.isUserOverriddenLimit
+              ? '<span class="size-1.5 rounded-full bg-emerald-500 shrink-0" title="Limiti modificati manualmente in FreeLLMAPI"></span>'
+              : '';
+            const aliasTag = m.isAliasDuplicate
+              ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">alias</span>'
+              : (m.isSharedPool ? '<span class="rounded-4xl bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">pool</span>' : '');
+            const chainTag = !m.inChain
+              ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground/80">off catena</span>'
+              : '';
+
+            let capCell;
+            if (wCap > 0) {
+              const usedPct = Math.min(100, (wTok / wCap) * 100);
+              capCell = `<div class="flex items-center gap-2 ${m.isAliasDuplicate ? 'opacity-55' : ''}">
+                <span class="font-mono"><span class="text-foreground">${formatTokens(wCap)}</span></span>
+                <div class="hidden sm:block w-14 h-1.5 rounded-full bg-muted overflow-hidden"><div class="h-full rounded-full" style="width:${usedPct.toFixed(0)}%;background-color:${color}"></div></div>
+              </div>`;
+            } else if (wReqCap != null && wReqCap > 0) {
+              capCell = `<span class="font-mono text-muted-foreground">${numFmt.format(wReqCap)} req</span>`;
+            } else {
+              capCell = '<span class="font-mono text-muted-foreground">N/D</span>';
+            }
+
+            const reqCell = wReqCap != null && wReqCap > 0
+              ? `<span class="font-mono"><span class="text-foreground">${numFmt.format(wReq)}</span><span class="text-muted-foreground">/${numFmt.format(wReqCap)}</span></span>`
+              : `<span class="font-mono ${wReq > 0 ? 'text-foreground' : 'text-muted-foreground'}">${numFmt.format(wReq)}</span>`;
+
+            const rpdToday = m.scaledRpdLimit != null && m.scaledRpdLimit > 0
+              ? `${numFmt.format(m.rpdUsed)}/${numFmt.format(m.scaledRpdLimit)}`
+              : `${numFmt.format(m.rpdUsed || 0)}`;
+
+            return `
+              <tr class="hover:bg-muted/40 transition-colors">
+                <td class="py-2 pl-3 pr-2">
+                  <div class="flex items-center gap-2 min-w-0 cursor-help" title="${escapeHtml(modelTip)}">
+                    <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                    <span class="font-medium truncate max-w-[200px]">${escapeHtml(m.displayName)}</span>
+                    ${overrideDot}
+                    <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
+                    ${aliasTag}${chainTag}
+                  </div>
+                </td>
+                <td class="py-2 px-2 font-mono ${wTok > 0 ? 'text-foreground font-medium' : 'text-muted-foreground'}">${wTok > 0 ? formatTokens(wTok) : '0'}</td>
+                <td class="py-2 px-2">${capCell}</td>
+                <td class="py-2 px-2">${reqCell}</td>
+                <td class="py-2 pl-2 pr-3 text-right font-mono text-muted-foreground">${rpdToday}</td>
+              </tr>
+            `;
+          }).join('');
+        }
+        tbodyEl.dataset.count = String(filtered.length);
+        const noWeekCap = models.filter((m) => !m.weeklyTokenBudget && !m.weeklyReqBudget).length;
+        unpubEl.classList.toggle('hidden', noWeekCap === 0);
+        if (noWeekCap > 0) {
+          unpubEl.innerText = `+ ${noWeekCap} modell${noWeekCap === 1 ? 'o' : 'i'} senza capacità 7d derivabile da TPD/RPD.`;
+        }
       } else {
-        // ── 24h / 7d OPERATIONAL DAILY VIEW (Tokens TPD-first + RPD + Rate) ─────
+        // ── 24h OPERATIONAL DAILY VIEW (Tokens TPD-first + RPD + Live 1m Rate) ─
         const totalDailyTok = Number(daily.totalDailyTokenBudget || 0);
         const totalDailyTokRem = Number(daily.totalDailyTokenRemaining || 0);
         const totalDailyTokUsedCapped = Number(daily.totalDailyTokenUsedCapped || 0);
@@ -1491,12 +1907,16 @@
               primaryBarPct = Math.max(0, Math.min(100, (p.rpdUsed / p.rpdLimit) * 100));
             }
 
+            const liveRpm = Number(p.rpmUsed || 0);
             const cooldownBadge = cdCount > 0
               ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
-              : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
+              : (liveRpm > 0
+                ? `<span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${liveRpm} rpm/m</span>`
+                : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`);
 
+            const tip = `${shortProviderName(p.platform)} · ${p.isSharedPool ? 'pool condiviso account' : 'quota per modello'}${refresh ? ' · ' + refresh.title : ''} · clicca per filtrare`;
             return `
-              <div class="flex flex-col gap-1.5 rounded-2xl border bg-background/50 px-3 py-2.5 text-xs tabular-nums" title="${escapeHtml(shortProviderName(p.platform))} · ${p.isSharedPool ? 'pool condiviso account' : 'quota per modello'}${refresh ? ' · ' + refresh.title : ''}">
+              <div ${providerCardAttrs(p.platform, tip)}>
                 <div class="flex items-center justify-between gap-2 min-w-0">
                   <div class="flex items-center gap-1.5 min-w-0">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
@@ -1526,19 +1946,15 @@
           }).join('');
         }
 
-        // Daily Operational Model Table (Token Spesi + Residui/TPD + RPD + Rate/Chiave + Reset)
-        let filtered = models.slice();
-        if (modelFilterMode === 'used') filtered = filtered.filter((m) => (m.tpdUsed || 0) > 0 || (m.rpdUsed || 0) > 0);
-        else if (modelFilterMode === 'limited') filtered = filtered.filter((m) => (m.dailyTokenBudget || 0) > 0 || (m.scaledRpdLimit || 0) > 0);
-
+        // Daily Operational Model Table
         if (captionEl) captionEl.innerText = `Modelli Operativi Oggi (${filtered.length})`;
         theadEl.innerHTML = `
           <tr>
-            <th class="py-2 pl-3 pr-2">Modello</th>
-            <th class="py-2 px-2">Token Spesi</th>
-            <th class="py-2 px-2">Residui / TPD</th>
-            <th class="py-2 px-2">RPD Oggi</th>
-            <th class="py-2 px-2">Rate / Chiave</th>
+            <th class="py-2 pl-3 pr-2">${sortHeaderHtml('name', 'Modello')}</th>
+            <th class="py-2 px-2">${sortHeaderHtml('used', 'Token Spesi')}</th>
+            <th class="py-2 px-2">${sortHeaderHtml('rem', 'Residui / TPD')}</th>
+            <th class="py-2 px-2">${sortHeaderHtml('rpd', 'RPD Oggi')}</th>
+            <th class="py-2 px-2">Rate / Live 1m</th>
             <th class="py-2 pl-2 pr-3 text-right">Reset</th>
           </tr>
         `;
@@ -1552,6 +1968,9 @@
             const aliasTag = m.isAliasDuplicate
               ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Alias -latest: condivide la quota del fratello attivo">alias</span>'
               : (m.isSharedPool ? '<span class="rounded-4xl bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Condivide lo stesso pool del provider">pool</span>' : '');
+            const chainTag = !m.inChain
+              ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground/80" title="Modello non presente nella catena fallback attiva">off catena</span>'
+              : '';
 
             const spesiCell = `<span class="font-mono ${m.tpdUsed > 0 ? 'text-foreground font-medium' : 'text-muted-foreground'}">${m.tpdUsed > 0 ? formatTokens(m.tpdUsed) : '0'}</span>`;
 
@@ -1586,11 +2005,24 @@
               ? `<span class="font-mono ${m.isAliasDuplicate ? 'opacity-55' : ''}"><span class="text-foreground">${numFmt.format(m.rpdUsed)}</span><span class="text-muted-foreground">/${numFmt.format(m.scaledRpdLimit)}</span></span>`
               : `<span class="font-mono text-muted-foreground">${m.rpdUsed > 0 ? numFmt.format(m.rpdUsed) + ' req' : '—'}</span>`;
 
+            const liveRpm = Number(m.rpmUsed || 0);
+            const liveTpm = Number(m.tpmUsed || 0);
+            const capRpm = m.scaledRpmLimit || m.rpmLimit;
+            const capTpm = m.scaledTpmLimit || m.tpmLimit;
             const rateParts = [];
-            if (m.rpmLimit != null && m.rpmLimit > 0) rateParts.push(`${m.rpmLimit} RPM`);
-            if (m.tpmLimit != null && m.tpmLimit > 0) rateParts.push(`${formatTokens(m.tpmLimit)} TPM`);
+            if (liveRpm > 0) {
+              rateParts.push(`<span class="text-emerald-400 font-medium">${liveRpm}${capRpm ? '/' + capRpm : ''} RPM</span>`);
+            } else if (m.rpmLimit != null && m.rpmLimit > 0) {
+              rateParts.push(`${m.rpmLimit} RPM`);
+            }
+            if (liveTpm > 0) {
+              rateParts.push(`<span class="text-emerald-400 font-medium">${formatTokens(liveTpm)}${capTpm ? '/' + formatTokens(capTpm) : ''} TPM</span>`);
+            } else if (m.tpmLimit != null && m.tpmLimit > 0) {
+              rateParts.push(`${formatTokens(m.tpmLimit)} TPM`);
+            }
+            const rateTip = `Live ultimo minuto: ${liveRpm} RPM, ${formatTokens(liveTpm)} TPM${capRpm ? ' · Totale chiavi attive: ' + capRpm + ' RPM' : ''}`;
             const rateCell = rateParts.length > 0
-              ? `<span class="font-mono text-muted-foreground">${rateParts.join(' · ')}</span>`
+              ? `<span class="font-mono text-muted-foreground" title="${escapeHtml(rateTip)}">${rateParts.join(' · ')}</span>`
               : '<span class="text-muted-foreground">—</span>';
 
             const modelTip = buildModelTooltip(m, numFmt);
@@ -1605,7 +2037,7 @@
                     <span class="font-medium truncate max-w-[190px]">${escapeHtml(m.displayName)}</span>
                     ${overrideDot}
                     <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
-                    ${aliasTag}
+                    ${aliasTag}${chainTag}
                   </div>
                 </td>
                 <td class="py-2 px-2">${spesiCell}</td>
@@ -1637,6 +2069,44 @@
       return value.slice(5); // MM-DD
     }
 
+    function buildMonotonePath(pts, minY, maxY) {
+      if (!pts || pts.length === 0) return '';
+      if (pts.length === 1) return `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+      if (pts.length === 2) {
+        return `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)} L${pts[1].x.toFixed(1)},${pts[1].y.toFixed(1)}`;
+      }
+      const n = pts.length;
+      const dx = new Array(n - 1);
+      const sec = new Array(n - 1);
+      for (let i = 0; i < n - 1; i++) {
+        dx[i] = Math.max(0.001, pts[i + 1].x - pts[i].x);
+        sec[i] = (pts[i + 1].y - pts[i].y) / dx[i];
+      }
+      const m = new Array(n);
+      m[0] = sec[0];
+      m[n - 1] = sec[n - 2];
+      for (let i = 1; i < n - 1; i++) {
+        if (sec[i - 1] * sec[i] <= 0) {
+          m[i] = 0;
+        } else {
+          const w1 = 2 * dx[i] + dx[i - 1];
+          const w2 = dx[i] + 2 * dx[i - 1];
+          m[i] = (w1 + w2) / (w1 / sec[i - 1] + w2 / sec[i]);
+        }
+      }
+      const clampY = (y) => Math.max(minY, Math.min(maxY, y));
+      let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+      for (let i = 0; i < n - 1; i++) {
+        const h = dx[i] / 3;
+        const cp1x = pts[i].x + h;
+        const cp1y = clampY(pts[i].y + m[i] * h);
+        const cp2x = pts[i + 1].x - h;
+        const cp2y = clampY(pts[i + 1].y - m[i + 1] * h);
+        d += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${pts[i + 1].x.toFixed(1)},${pts[i + 1].y.toFixed(1)}`;
+      }
+      return d;
+    }
+
     function renderDualLineChart(containerId, timeline, config) {
       const container = document.getElementById(containerId);
       if (!container) return;
@@ -1660,7 +2130,10 @@
       const xPos = (idx) => count === 1 ? pad.left + innerW / 2 : pad.left + (idx / (count - 1)) * innerW;
       const yPos = (val) => pad.top + innerH - (val / maxVal) * innerH;
 
-      const buildPath = (key) => timeline.map((d, i) => `${i === 0 ? 'M' : 'L'}${xPos(i).toFixed(1)},${yPos(Number(d[key] || 0)).toFixed(1)}`).join(' ');
+      const ptsA = timeline.map((d, i) => ({ x: xPos(i), y: yPos(Number(d[config.keyA] || 0)) }));
+      const ptsB = timeline.map((d, i) => ({ x: xPos(i), y: yPos(Number(d[config.keyB] || 0)) }));
+      const pathA = buildMonotonePath(ptsA, pad.top, pad.top + innerH);
+      const pathB = buildMonotonePath(ptsB, pad.top, pad.top + innerH);
 
       const gridLines = yTicks.map((t) => {
         const y = (pad.top + innerH - t * innerH).toFixed(1);
@@ -1677,6 +2150,11 @@
         return `<text x="${xPos(i).toFixed(1)}" y="${h - 6}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="var(--font-mono)">${escapeHtml(formatTickLabel(d.timestamp, config.range))}</text>`;
       }).join('');
 
+      const singleDots = count === 1
+        ? `<circle cx="${ptsA[0].x.toFixed(1)}" cy="${ptsA[0].y.toFixed(1)}" r="3.5" fill="${config.strokeA}" />
+           <circle cx="${ptsB[0].x.toFixed(1)}" cy="${ptsB[0].y.toFixed(1)}" r="3.5" fill="${config.strokeB}" />`
+        : '';
+
       const hoverTargets = timeline.map((d, i) => {
         const cx = xPos(i);
         const sliceW = count === 1 ? innerW : Math.max(12, innerW / Math.max(1, count - 1));
@@ -1690,24 +2168,55 @@
           ${gridLines}
           <line x1="${pad.left}" y1="${pad.top + innerH}" x2="${w - pad.right}" y2="${pad.top + innerH}" stroke="var(--border)" />
           ${xLabels}
-          <path d="${buildPath(config.keyA)}" fill="none" stroke="${config.strokeA}" stroke-width="${config.widthA || 1.75}" stroke-linejoin="round" />
-          <path d="${buildPath(config.keyB)}" fill="none" stroke="${config.strokeB}" stroke-width="${config.widthB || 1.75}" stroke-linejoin="round" />
+          <line class="chart-crosshair hidden" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + innerH}" stroke="var(--muted-foreground)" stroke-opacity="0.4" stroke-dasharray="3 3" />
+          <path d="${pathA}" fill="none" stroke="${config.strokeA}" stroke-width="${config.widthA || 1.75}" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="${pathB}" fill="none" stroke="${config.strokeB}" stroke-width="${config.widthB || 1.75}" stroke-linecap="round" stroke-linejoin="round" />
+          ${singleDots}
+          <circle class="chart-dot-a hidden" cx="0" cy="0" r="3.5" fill="${config.strokeA}" stroke="var(--card)" stroke-width="1.5" />
+          <circle class="chart-dot-b hidden" cx="0" cy="0" r="3.5" fill="${config.strokeB}" stroke="var(--card)" stroke-width="1.5" />
           ${hoverTargets}
         </svg>
         <div class="chart-tooltip hidden absolute top-3 right-4 rounded-lg border bg-popover px-2.5 py-1.5 text-[11px] shadow-md pointer-events-none tabular-nums"></div>
       `;
 
       const tip = container.querySelector('.chart-tooltip');
+      const crosshair = container.querySelector('.chart-crosshair');
+      const dotA = container.querySelector('.chart-dot-a');
+      const dotB = container.querySelector('.chart-dot-b');
+
       container.querySelectorAll('.chart-hover-col').forEach((el) => {
         el.addEventListener('mouseenter', () => {
-          const d = timeline[Number(el.dataset.idx)];
+          const idx = Number(el.dataset.idx);
+          const d = timeline[idx];
           if (!d || !tip) return;
+          const pA = ptsA[idx];
+          const pB = ptsB[idx];
+          if (crosshair && pA) {
+            crosshair.setAttribute('x1', pA.x.toFixed(1));
+            crosshair.setAttribute('x2', pA.x.toFixed(1));
+            crosshair.classList.remove('hidden');
+          }
+          if (dotA && pA) {
+            dotA.setAttribute('cx', pA.x.toFixed(1));
+            dotA.setAttribute('cy', pA.y.toFixed(1));
+            dotA.classList.remove('hidden');
+          }
+          if (dotB && pB) {
+            dotB.setAttribute('cx', pB.x.toFixed(1));
+            dotB.setAttribute('cy', pB.y.toFixed(1));
+            dotB.classList.remove('hidden');
+          }
           tip.innerHTML = `<div class="font-mono text-muted-foreground mb-0.5">${escapeHtml(d.timestamp)}</div>` +
-            `<div>${escapeHtml(config.labelA)}: <span class="font-mono font-medium text-foreground">${config.formatY(d[config.keyA])}</span></div>` +
-            `<div>${escapeHtml(config.labelB)}: <span class="font-mono font-medium text-foreground">${config.formatY(d[config.keyB])}</span></div>`;
+            `<div class="flex items-center gap-1.5"><span class="size-1.5 rounded-full" style="background:${config.strokeA}"></span>${escapeHtml(config.labelA)}: <span class="font-mono font-medium text-foreground">${config.formatY(d[config.keyA])}</span></div>` +
+            `<div class="flex items-center gap-1.5"><span class="size-1.5 rounded-full" style="background:${config.strokeB}"></span>${escapeHtml(config.labelB)}: <span class="font-mono font-medium text-foreground">${config.formatY(d[config.keyB])}</span></div>`;
           tip.classList.remove('hidden');
         });
-        el.addEventListener('mouseleave', () => tip && tip.classList.add('hidden'));
+        el.addEventListener('mouseleave', () => {
+          if (tip) tip.classList.add('hidden');
+          if (crosshair) crosshair.classList.add('hidden');
+          if (dotA) dotA.classList.add('hidden');
+          if (dotB) dotB.classList.add('hidden');
+        });
       });
     }
 
@@ -1815,6 +2324,24 @@
       renderPlatformCharts(analytics.byPlatform);
     }
 
+    function tickCooldownCountdowns() {
+      const cells = document.querySelectorAll('#cooldowns-tbody [data-expires-ms]');
+      if (!cells.length) return;
+      const now = Date.now();
+      cells.forEach((cell) => {
+        const exp = Number(cell.dataset.expiresMs || 0);
+        if (!exp) return;
+        const rem = Math.max(0, Math.ceil((exp - now) / 1000));
+        if (rem <= 0) {
+          cell.textContent = 'Scaduto';
+          cell.className = 'py-2.5 pl-2 text-right font-mono font-medium text-muted-foreground';
+          delete cell.dataset.expiresMs;
+        } else {
+          cell.textContent = rem + 's';
+        }
+      });
+    }
+
     // ── Telemetry Tables (Cooldowns, Attempts, Keys) ───────────────────────
     function renderTelemetry(data) {
       const cooldownCount = data.summary?.activeCooldowns ?? 0;
@@ -1822,27 +2349,40 @@
       document.getElementById('keys-inventory-count').innerText = `${data.keys?.length ?? 0} chiavi`;
       document.getElementById('telemetry-refresh-stamp').innerText = `Ultimo sync: ${new Date().toLocaleTimeString()}`;
 
+      const renderNowMs = Date.now();
       const cdTbody = document.getElementById('cooldowns-tbody');
       if (!data.cooldowns || data.cooldowns.length === 0) {
         cdTbody.innerHTML = '<tr><td colspan="4" class="py-6 text-center text-muted-foreground">Nessuna chiave in cooldown. Tutte le quote sono pronte.</td></tr>';
       } else {
-        cdTbody.innerHTML = data.cooldowns.map((c) => `
+        cdTbody.innerHTML = data.cooldowns.map((c) => {
+          const expiresMs = c.isExpired ? 0 : (renderNowMs + Math.max(0, Number(c.remainingSec || 0)) * 1000);
+          return `
           <tr class="hover:bg-muted/50 transition-colors">
             <td class="py-2.5 pr-2 font-medium">${escapeHtml(shortProviderName(c.platform))}</td>
             <td class="py-2.5 px-2 font-mono text-muted-foreground">${escapeHtml(c.model_id)}</td>
             <td class="py-2.5 px-2 font-mono text-muted-foreground">#${escapeHtml(c.key_id)}</td>
-            <td class="py-2.5 pl-2 text-right font-mono font-medium ${c.isExpired ? 'text-muted-foreground' : 'text-amber-400'}">
+            <td class="py-2.5 pl-2 text-right font-mono font-medium ${c.isExpired ? 'text-muted-foreground' : 'text-amber-400'}" ${expiresMs > 0 ? `data-expires-ms="${expiresMs}"` : ''}>
               ${c.isExpired ? 'Scaduto' : c.remainingSec + 's'}
             </td>
-          </tr>
-        `).join('');
+          </tr>`;
+        }).join('');
       }
 
       const attTbody = document.getElementById('attempts-tbody');
-      if (!data.recentAttempts || data.recentAttempts.length === 0) {
-        attTbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun tentativo recente registrato.</td></tr>';
+      let attempts = data.recentAttempts || [];
+      if (attemptFilterMode === 'errors') {
+        attempts = attempts.filter((a) => a.outcome !== 'ok' && a.outcome !== 'committed');
+      } else if (attemptFilterMode === 'inplace') {
+        attempts = attempts.filter((a) => Boolean(a.recovered_in_place));
+      }
+
+      if (attempts.length === 0) {
+        const emptyMsg = attemptFilterMode === 'all'
+          ? 'Nessun tentativo recente registrato.'
+          : 'Nessun tentativo corrisponde al filtro selezionato.';
+        attTbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-muted-foreground">${emptyMsg}</td></tr>`;
       } else {
-        attTbody.innerHTML = data.recentAttempts.map((a) => {
+        attTbody.innerHTML = attempts.map((a) => {
           const isOk = a.outcome === 'ok' || a.outcome === 'committed';
           const isRateLimit = a.outcome === 'rate_limit';
           const badgeClass = isOk
@@ -1859,17 +2399,20 @@
           const reqMeta = a.request_id != null
             ? `<div class="text-[10px] text-muted-foreground font-mono">${escapeHtml(a.platform)} · Req #${a.request_id}${hopSuffix}</div>`
             : `<div class="text-[10px] text-muted-foreground font-mono">${escapeHtml(a.platform)}</div>`;
+          const inlineErr = (!isOk && a.error_summary)
+            ? `<div class="mt-0.5 text-[10px] font-sans ${isRateLimit ? 'text-amber-400/90' : 'text-destructive/90'} truncate max-w-[260px]" title="${escapeHtml(a.error_summary)}">${escapeHtml(a.error_summary)}</div>`
+            : '';
           const idPart = a.resolved_key_id != null ? `#${a.resolved_key_id}` : `K${a.key_ordinal ?? '?'}`;
           const ordPart = a.resolved_key_id != null && a.key_ordinal != null ? ` (K${a.key_ordinal})` : '';
           const labelPart = a.key_label ? `<div class="text-[10px] text-muted-foreground truncate max-w-[140px]" title="${escapeHtml(a.key_label)}">${escapeHtml(a.key_label)}</div>` : '';
           const errTitle = a.error_summary ? ` title="${escapeHtml(a.error_summary)}"` : '';
           return `
             <tr class="hover:bg-muted/50 transition-colors font-mono">
-              <td class="py-2.5 pr-2 font-sans"><div>${escapeHtml(a.model_id)}${inPlaceBadge}</div>${reqMeta}</td>
+              <td class="py-2.5 pr-2 font-sans"><div>${escapeHtml(a.model_id)}${inPlaceBadge}</div>${reqMeta}${inlineErr}</td>
               <td class="py-2.5 px-2"><span>${idPart}<span class="text-muted-foreground">${ordPart}</span></span>${labelPart}</td>
               <td class="py-2.5 px-2"><span class="rounded-4xl px-2 py-0.5 text-[10px] font-medium ${badgeClass}"${errTitle}>${escapeHtml(a.outcome)}</span></td>
               <td class="py-2.5 px-2 text-muted-foreground">${a.duration_ms}ms</td>
-              <td class="py-2.5 pl-2 text-right text-muted-foreground text-[11px]">${a.created_at ? new Date(a.created_at).toLocaleTimeString() : '-'}</td>
+              <td class="py-2.5 pl-2 text-right text-muted-foreground text-[11px]" title="${escapeHtml(a.created_at || '')}">${formatUtcToLocalTime(a.created_at)}</td>
             </tr>
           `;
         }).join('');
@@ -1899,16 +2442,17 @@
                   ${escapeHtml(status)}
                 </span>
               </td>
-              <td class="py-2 pl-2 text-right font-mono text-muted-foreground text-[11px]">${k.last_checked_at ? escapeHtml(k.last_checked_at) : '—'}</td>
+              <td class="py-2 pl-2 text-right font-mono text-muted-foreground text-[11px]" title="${escapeHtml(k.last_checked_at || '')}">${formatUtcToLocalDateTime(k.last_checked_at)}</td>
             </tr>
           `;
         }).join('');
       }
     }
 
-    // ── Main Poll Loop (8s DB sync + 60s countdown tick) ───────────────────
-    async function fetchData() {
+    // ── Main Poll Loop (8s DB sync + visibility pause + local ticks) ──────
+    async function fetchData(force = false) {
       if (!authToken) return;
+      if (document.hidden && !force) return;
       try {
         const tzOffset = -new Date().getTimezoneOffset();
         const res = await fetch(`/api/database?range=${encodeURIComponent(analyticsRange)}&tzOffset=${tzOffset}`, {
@@ -1949,10 +2493,29 @@
       }
     }
 
-    // Live 60s countdown tick (re-renders labels locally without hitting DB)
+    async function manualRefresh() {
+      const icon = document.getElementById('manual-refresh-icon');
+      if (icon) icon.classList.add('animate-spin');
+      try {
+        await fetchData(true);
+      } finally {
+        if (icon) setTimeout(() => icon.classList.remove('animate-spin'), 350);
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && authToken) {
+        fetchData(true);
+      }
+    });
+
+    // Live 60s countdown tick for reset labels + 1s local tick for active cooldowns
     setInterval(() => {
-      if (lastDbPayload?.tokenUsage) renderTokenUsage(lastDbPayload.tokenUsage);
+      if (!document.hidden && lastDbPayload?.tokenUsage) renderTokenUsage(lastDbPayload.tokenUsage);
     }, 60_000);
+    setInterval(() => {
+      if (!document.hidden) tickCooldownCountdowns();
+    }, 1000);
 
     // Boot
     checkAuth();

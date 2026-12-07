@@ -511,6 +511,12 @@ function computeTokenUsage(db, now, context = {}) {
       totalDailyTokenRemaining: 0,
       totalDailyTokenUsedCapped: 0,
     },
+    weekly: {
+      totalTokenBudget: 0,
+      totalTokensUsedAll: 0,
+      totalReqBudget: 0,
+      totalReqUsedAll: 0,
+    },
     models: [],
     pools: [],
     providers: [],
@@ -695,6 +701,7 @@ function computeTokenUsage(db, now, context = {}) {
 
   const ptStartMs = pacificMidnight(now, 0);
   const utcStartMs = Date.UTC(dNow.getUTCFullYear(), dNow.getUTCMonth(), dNow.getUTCDate());
+  const oneMinuteAgo = now - 60_000;
   const fiveHoursAgo = now - TOKEN_USAGE_FIVE_HOUR_MS;
   const dayAgo = now - TOKEN_USAGE_DAY_MS;
   const utcPlatforms = [...UTC_DAILY_PLATFORMS, 'electronhub'];
@@ -702,8 +709,12 @@ function computeTokenUsage(db, now, context = {}) {
 
   const rpdUsedByPlatform = new Map();
   const tpdUsedByPlatform = new Map();
+  const rpmUsedByPlatform = new Map();
+  const tpmUsedByPlatform = new Map();
   const rpdUsedByModel = new Map();
   const tpdUsedByModel = new Map();
+  const rpmUsedByModel = new Map();
+  const tpmUsedByModel = new Map();
   const oldest24hByPlatform = new Map();
   const oldest5hByPlatform = new Map();
 
@@ -719,6 +730,8 @@ function computeTokenUsage(db, now, context = {}) {
       SELECT platform, ${modelSelectExpr},
              SUM(CASE WHEN kind = 'request' AND created_at_ms > (${windowCaseSql}) THEN 1 ELSE 0 END) AS rpd_used,
              SUM(CASE WHEN kind = 'tokens' AND created_at_ms > (${windowCaseSql}) THEN ${tokensColExpr} ELSE 0 END) AS tpd_used,
+             SUM(CASE WHEN kind = 'request' AND created_at_ms > ? THEN 1 ELSE 0 END) AS rpm_used,
+             SUM(CASE WHEN kind = 'tokens' AND created_at_ms > ? THEN ${tokensColExpr} ELSE 0 END) AS tpm_used,
              MIN(CASE WHEN kind = 'request' THEN created_at_ms END) AS oldest_req_24h,
              MIN(CASE WHEN kind = 'request' AND created_at_ms > ? THEN created_at_ms END) AS oldest_req_5h
       FROM rate_limit_usage
@@ -727,12 +740,15 @@ function computeTokenUsage(db, now, context = {}) {
     `).all(
       ptStartMs, ...utcPlatforms, utcStartMs, fiveHoursAgo, dayAgo,
       ptStartMs, ...utcPlatforms, utcStartMs, fiveHoursAgo, dayAgo,
+      oneMinuteAgo, oneMinuteAgo,
       fiveHoursAgo, dayAgo,
     );
 
     for (const r of rluRows) {
       const rpd = Number(r.rpd_used ?? 0);
       const tpd = Number(r.tpd_used ?? 0);
+      const rpm = Number(r.rpm_used ?? 0);
+      const tpm = Number(r.tpm_used ?? 0);
       if (rpd > 0) {
         rpdUsedByPlatform.set(r.platform, (rpdUsedByPlatform.get(r.platform) ?? 0) + rpd);
         if (r.model_id) rpdUsedByModel.set(`${r.platform}:${r.model_id}`, rpd);
@@ -741,6 +757,14 @@ function computeTokenUsage(db, now, context = {}) {
         tpdUsedByPlatform.set(r.platform, (tpdUsedByPlatform.get(r.platform) ?? 0) + tpd);
         if (r.model_id) tpdUsedByModel.set(`${r.platform}:${r.model_id}`, tpd);
       }
+      if (rpm > 0) {
+        rpmUsedByPlatform.set(r.platform, (rpmUsedByPlatform.get(r.platform) ?? 0) + rpm);
+        if (r.model_id) rpmUsedByModel.set(`${r.platform}:${r.model_id}`, rpm);
+      }
+      if (tpm > 0) {
+        tpmUsedByPlatform.set(r.platform, (tpmUsedByPlatform.get(r.platform) ?? 0) + tpm);
+        if (r.model_id) tpmUsedByModel.set(`${r.platform}:${r.model_id}`, tpm);
+      }
       if (r.oldest_req_24h != null) {
         const prev24 = oldest24hByPlatform.get(r.platform);
         if (prev24 === undefined || r.oldest_req_24h < prev24) oldest24hByPlatform.set(r.platform, r.oldest_req_24h);
@@ -748,6 +772,35 @@ function computeTokenUsage(db, now, context = {}) {
       if (r.oldest_req_5h != null) {
         const prev5 = oldest5hByPlatform.get(r.platform);
         if (prev5 === undefined || r.oldest_req_5h < prev5) oldest5hByPlatform.set(r.platform, r.oldest_req_5h);
+      }
+    }
+  } catch {}
+
+  const weeklyReqByPlatform = new Map();
+  const weeklyTokByPlatform = new Map();
+  const weeklyReqByModel = new Map();
+  const weeklyTokByModel = new Map();
+  try {
+    const reqCols = getTableColumns(db, 'requests');
+    if (reqCols.has('platform') && reqCols.has('model_id') && reqCols.has('created_at')) {
+      const inExpr = reqCols.has('input_tokens') ? 'COALESCE(input_tokens, 0)' : '0';
+      const outExpr = reqCols.has('output_tokens') ? 'COALESCE(output_tokens, 0)' : '0';
+      for (const w of db.prepare(`
+        SELECT platform, model_id,
+               COUNT(*) AS reqs,
+               SUM(${inExpr} + ${outExpr}) AS toks
+        FROM requests
+        WHERE datetime(created_at) >= datetime('now', '-7 days')
+        GROUP BY platform, model_id
+      `).all()) {
+        const reqs = Number(w.reqs ?? 0);
+        const toks = Number(w.toks ?? 0);
+        weeklyReqByPlatform.set(w.platform, (weeklyReqByPlatform.get(w.platform) ?? 0) + reqs);
+        weeklyTokByPlatform.set(w.platform, (weeklyTokByPlatform.get(w.platform) ?? 0) + toks);
+        if (w.model_id) {
+          weeklyReqByModel.set(`${w.platform}:${w.model_id}`, reqs);
+          weeklyTokByModel.set(`${w.platform}:${w.model_id}`, toks);
+        }
       }
     }
   } catch {}
@@ -781,8 +834,14 @@ function computeTokenUsage(db, now, context = {}) {
     const perKeyTpd = effectiveDailyBudget(m);
     const scaledTpdLimit = perKeyTpd > 0 ? perKeyTpd * keys : null;
     const scaledRpdLimit = (m.rpd_limit != null && m.rpd_limit > 0) ? m.rpd_limit * keys : null;
+    const scaledRpmLimit = (m.rpm_limit != null && m.rpm_limit > 0) ? m.rpm_limit * keys : null;
+    const scaledTpmLimit = (m.tpm_limit != null && m.tpm_limit > 0) ? m.tpm_limit * keys : null;
     const rpdUsed = rpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
     const tpdUsed = tpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
+    const rpmUsed = rpmUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
+    const tpmUsed = tpmUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
+    const weeklyReqUsed = weeklyReqByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
+    const weeklyTokUsed = weeklyTokByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
     const monthlyUsed = usageByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
     const monthlyBudgetKind = resolveMonthlyBudgetKind(m, resolvedBudget, resetCadence);
     const overrideFields = parseOverriddenFields(m.overrides_json);
@@ -822,6 +881,8 @@ function computeTokenUsage(db, now, context = {}) {
       dailyTokenKind = 'catalog_est_daily';
     }
     const dailyTokenRemaining = dailyTokenBudget > 0 ? Math.max(0, dailyTokenBudget - tpdUsed) : 0;
+    const weeklyTokenBudget = dailyTokenBudget > 0 ? dailyTokenBudget * 7 : 0;
+    const weeklyReqBudget = scaledRpdLimit != null ? scaledRpdLimit * 7 : null;
 
     return {
       modelDbId: m.model_db_id,
@@ -836,19 +897,28 @@ function computeTokenUsage(db, now, context = {}) {
       dailyTokenBudget,
       dailyTokenRemaining,
       dailyTokenKind,
+      weeklyTokenBudget,
+      weeklyTokUsed,
+      weeklyReqBudget,
+      weeklyReqUsed,
       rawCatalogBudgetText: m.monthly_token_budget || '',
       overrideFields,
       isUserOverriddenLimit,
       used: monthlyUsed,
       enabled: m.enabled === 1,
+      inChain: m.enabled === 1,
       activeKeys: keys,
       rpmLimit: m.rpm_limit ?? null,
+      scaledRpmLimit,
+      rpmUsed,
       rpdLimit: m.rpd_limit ?? null,
       scaledRpdLimit,
       rpdUsed,
       monthlyReqBudget,
       monthlyReqRemaining,
       tpmLimit: m.tpm_limit ?? null,
+      scaledTpmLimit,
+      tpmUsed,
       theoreticalDailyTokens,
       tpdLimit: perKeyTpd > 0 ? perKeyTpd : null,
       scaledTpdLimit,
@@ -992,6 +1062,12 @@ function computeTokenUsage(db, now, context = {}) {
         rpdUsed: rpdUsedByPlatform.get(p.platform) ?? 0,
         rpdLimit: null,
         rpdRemaining: null,
+        rpmUsed: rpmUsedByPlatform.get(p.platform) ?? 0,
+        tpmUsed: tpmUsedByPlatform.get(p.platform) ?? 0,
+        weeklyReqUsed: weeklyReqByPlatform.get(p.platform) ?? 0,
+        weeklyTokUsed: weeklyTokByPlatform.get(p.platform) ?? 0,
+        weeklyTokenBudget: 0,
+        weeklyReqBudget: null,
         monthlyReqBudget: null,
         monthlyReqRemaining: null,
         tpdUsed: tpdUsedByPlatform.get(p.platform) ?? 0,
@@ -1039,9 +1115,11 @@ function computeTokenUsage(db, now, context = {}) {
   for (const summary of providerMap.values()) {
     summary.rpdRemaining = summary.rpdLimit != null ? Math.max(0, summary.rpdLimit - summary.rpdUsed) : null;
     summary.tpdRemaining = summary.tpdLimit != null ? Math.max(0, summary.tpdLimit - summary.tpdUsed) : null;
+    summary.weeklyTokenBudget = summary.dailyTokenBudget > 0 ? summary.dailyTokenBudget * 7 : 0;
     if (summary.rpdLimit != null && summary.rpdLimit > 0) {
       summary.monthlyReqBudget = summary.rpdLimit * daysInMonth;
       summary.monthlyReqRemaining = Math.max(0, summary.rpdLimit - summary.rpdUsed) + (remainingFutureDays * summary.rpdLimit);
+      summary.weeklyReqBudget = summary.rpdLimit * 7;
     }
   }
 
@@ -1104,6 +1182,12 @@ function computeTokenUsage(db, now, context = {}) {
       totalDailyTokenBudget,
       totalDailyTokenRemaining,
       totalDailyTokenUsedCapped,
+    },
+    weekly: {
+      totalTokenBudget: totalDailyTokenBudget * 7,
+      totalTokensUsedAll: providers.reduce((s, p) => s + p.weeklyTokUsed, 0),
+      totalReqBudget: totalRpdLimit * 7,
+      totalReqUsedAll: providers.reduce((s, p) => s + p.weeklyReqUsed, 0),
     },
     models: modelBudgets,
     pools,
