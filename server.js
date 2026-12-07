@@ -1635,6 +1635,12 @@ function inferModelMaker(platform, modelId, organizationId) {
     if (org.includes('zhipu') || org.includes('z-ai') || org.includes('zai') || org.includes('glm')) return 'zhipu';
     if (org.includes('cohere')) return 'cohere';
     if (org.includes('baidu')) return 'baidu';
+    if (org.includes('perplexity')) return 'perplexity';
+    if (org.includes('microsoft')) return 'microsoft';
+    if (org.includes('tencent')) return 'tencent';
+    if (org.includes('ibm')) return 'ibm';
+    if (org.includes('ai21')) return 'ai21';
+    if (org.includes('thinking')) return 'thinkingmachines';
     if (org.includes('xai') || org.includes('x-ai')) return 'xai';
   }
   const id = String(modelId || '').toLowerCase();
@@ -1651,6 +1657,13 @@ function inferModelMaker(platform, modelId, organizationId) {
   if (/glm-|z-ai|zai-/.test(id)) return 'zhipu';
   if (/command-/.test(id)) return 'cohere';
   if (/ernie|qianfan/.test(id)) return 'baidu';
+  if (/grok|xai\/|x-ai\//.test(id)) return 'xai';
+  if (/sonar|perplexity\//.test(id)) return 'perplexity';
+  if (/phi-|phi\d|wizardlm|orca|microsoft\//.test(id)) return 'microsoft';
+  if (/hunyuan|tencent\//.test(id)) return 'tencent';
+  if (/granite|ibm\//.test(id)) return 'ibm';
+  if (/jamba|ai21\//.test(id)) return 'ai21';
+  if (/inkling/.test(id)) return 'thinkingmachines';
   return platform || 'unknown';
 }
 
@@ -2115,6 +2128,49 @@ function loadBenchmarksCacheFromDisk() {
   return null;
 }
 
+const SIMPLE_ICON_SLUGS = {
+  google: 'siGooglegemini',
+  anthropic: 'siAnthropic',
+  meta: 'siMeta',
+  qwen: 'siQwen',
+  deepseek: 'siDeepseek',
+  mistral: 'siMistralai',
+  nvidia: 'siNvidia',
+  moonshot: 'siKimi',
+  minimax: 'siMinimax',
+  baidu: 'siBaidu',
+  perplexity: 'siPerplexity',
+};
+
+async function fetchSimpleIconsBrands() {
+  const brands = {};
+  try {
+    const res = await fetch('https://cdn.jsdelivr.net/npm/simple-icons@16.31.0/index.mjs', {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) return brands;
+    const txt = await res.text();
+    for (const [maker, symbol] of Object.entries(SIMPLE_ICON_SLUGS)) {
+      const idx = txt.indexOf(`${symbol}={`);
+      if (idx < 0) continue;
+      const slice = txt.slice(idx, idx + 8000).split(/,(?=si[A-Z])|;export /)[0];
+      const hexM = slice.match(/hex:"([^"]+)"/);
+      const pathM = slice.match(/path:"([^"]+)"/);
+      const validHex = hexM && /^[0-9a-f]{3,6}$/i.test(hexM[1]) ? `#${hexM[1].toLowerCase()}` : null;
+      const validPath = pathM && /^[MmLlHhVvCcSsQqTtAaZz0-9.,\s+-]+$/.test(pathM[1]) ? pathM[1] : null;
+      if (validHex || validPath) {
+        brands[maker] = {
+          hex: validHex,
+          path: validPath,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[Benchmarks] Impossibile scaricare brand colors/icons da simple-icons:', err.message);
+  }
+  return brands;
+}
+
 async function fetchLiveBenchmarksSnapshot() {
   const WANTED_EPOCH_FILES = new Set([
     'epoch_capabilities_index/eci_scores.csv',
@@ -2131,10 +2187,11 @@ async function fetchLiveBenchmarksSnapshot() {
     'live_bench_external.csv',
   ]);
 
-  const [fullRes, compactRes, epochRes] = await Promise.all([
+  const [fullRes, compactRes, epochRes, makerBrands] = await Promise.all([
     fetch('https://api.llm-stats.com/leaderboard/models/full', { signal: AbortSignal.timeout(25000) }),
     fetch('https://api.llm-stats.com/leaderboard/indexes/compact', { signal: AbortSignal.timeout(25000) }),
     fetch('https://epoch.ai/data/benchmark_data.zip', { signal: AbortSignal.timeout(35000) }),
+    fetchSimpleIconsBrands(),
   ]);
 
   const modelsFull = fullRes.ok ? await fullRes.json() : [];
@@ -2149,6 +2206,9 @@ async function fetchLiveBenchmarksSnapshot() {
   }
 
   const snapshot = buildBenchmarksSnapshot({ modelsFull, compactIndexes, epochCsvMap });
+  if (makerBrands && Object.keys(makerBrands).length > 0) {
+    snapshot.makerBrands = makerBrands;
+  }
   inMemoryBenchmarks = snapshot;
   try {
     const dir = path.dirname(BENCHMARKS_CACHE_PATH);
@@ -2263,6 +2323,7 @@ function matchModelsWithBenchmarks(dbModels, snapshot) {
     syncedAt: snapshot?.syncedAt || null,
     totalEntries: snapshot?.totalEntries || 0,
     calibration: snapshot?.calibration || {},
+    makerBrands: snapshot?.makerBrands || {},
     summary: { withKey, inChainCount, matchedCount },
     models,
   };

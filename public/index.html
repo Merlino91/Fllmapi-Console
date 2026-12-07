@@ -1,9 +1,19 @@
 <!DOCTYPE html>
-<html lang="it" class="dark">
+<html lang="it">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FreeLLMAPI · Console</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('fllm_console_theme');
+        if (t !== 'light') document.documentElement.classList.add('dark');
+      } catch (e) {
+        document.documentElement.classList.add('dark');
+      }
+    })();
+  </script>
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -112,6 +122,12 @@
         color: var(--foreground);
         font-feature-settings: 'ss01', 'cv11', 'tnum';
       }
+      code, pre, kbd, samp, .font-mono {
+        font-feature-settings: 'ss02', 'ss03';
+      }
+      input, textarea, select {
+        font-feature-settings: 'ss01';
+      }
     }
 
     /* Sleek thin FreeLLMAPI-matched scrollbars */
@@ -156,7 +172,7 @@
       width: 16px;
       height: 16px;
       border-radius: 9999px;
-      background-color: var(--foreground);
+      background-color: var(--background);
       transform: translateX(1px);
       transition: transform 150ms ease, background-color 150ms ease;
     }
@@ -244,17 +260,17 @@
       </div>
 
       <form id="login-form" onsubmit="handleLogin(event)" class="space-y-4">
-        <div id="login-error" class="hidden rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"></div>
+        <div id="login-error" role="alert" class="hidden rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"></div>
 
         <div class="space-y-1.5">
           <label for="login-email" class="block text-xs font-medium text-foreground">Email <span class="text-muted-foreground font-normal">(opzionale per account unico)</span></label>
-          <input type="email" id="login-email" placeholder="admin@example.com"
+          <input type="email" id="login-email" autocomplete="username" placeholder="admin@example.com"
             class="h-9 w-full rounded-lg border border-input bg-transparent dark:bg-input/30 px-3 py-1 text-sm font-mono outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50" />
         </div>
 
         <div class="space-y-1.5">
           <label for="login-password" class="block text-xs font-medium text-foreground">Password</label>
-          <input type="password" id="login-password" required placeholder="••••••••"
+          <input type="password" id="login-password" required autocomplete="current-password" placeholder="••••••••"
             class="h-9 w-full rounded-lg border border-input bg-transparent dark:bg-input/30 px-3 py-1 text-sm font-mono outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50" />
         </div>
 
@@ -283,11 +299,11 @@
           <span class="hidden sm:inline-flex items-center rounded-4xl border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">Console</span>
         </a>
 
-        <nav class="ms-10 hidden items-center gap-6 md:flex" aria-label="Navigazione Console">
-          <button type="button" class="nav-tab cursor-pointer" data-tab="overview" data-active="true" onclick="switchTab('overview')">Quote &amp; Analytics</button>
-          <button type="button" class="nav-tab cursor-pointer" data-tab="rules" data-active="false" onclick="switchTab('rules')">Regole Fallback</button>
-          <button type="button" class="nav-tab cursor-pointer" data-tab="telemetry" data-active="false" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
-          <button type="button" class="nav-tab cursor-pointer" data-tab="benchmarks" data-active="false" onclick="switchTab('benchmarks')">Benchmarks</button>
+        <nav class="ms-10 hidden items-center gap-6 md:flex" role="tablist" aria-label="Navigazione Console">
+          <button type="button" id="nav-tab-overview" role="tab" aria-selected="true" aria-controls="tab-overview" class="nav-tab cursor-pointer" data-tab="overview" data-active="true" onclick="switchTab('overview')">Quote &amp; Analytics</button>
+          <button type="button" id="nav-tab-rules" role="tab" aria-selected="false" aria-controls="tab-rules" class="nav-tab cursor-pointer" data-tab="rules" data-active="false" onclick="switchTab('rules')">Regole Fallback</button>
+          <button type="button" id="nav-tab-telemetry" role="tab" aria-selected="false" aria-controls="tab-telemetry" class="nav-tab cursor-pointer" data-tab="telemetry" data-active="false" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
+          <button type="button" id="nav-tab-benchmarks" role="tab" aria-selected="false" aria-controls="tab-benchmarks" class="nav-tab cursor-pointer" data-tab="benchmarks" data-active="false" onclick="switchTab('benchmarks')">Benchmarks</button>
         </nav>
 
         <div class="ms-auto flex items-center gap-2 py-2 md:py-0">
@@ -296,36 +312,36 @@
             <span class="font-mono text-[11px] text-muted-foreground" id="db-status-text">Connessione...</span>
           </div>
 
-          <button type="button" id="manual-refresh-btn" onclick="manualRefresh()" title="Aggiorna ora"
+          <button type="button" id="manual-refresh-btn" onclick="manualRefresh()" title="Aggiorna ora" aria-label="Aggiorna ora"
             class="inline-flex size-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
-            <svg id="manual-refresh-icon" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <svg id="manual-refresh-icon" aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           </button>
 
-          <button type="button" onclick="toggleTheme()" title="Cambia tema"
+          <button type="button" onclick="toggleTheme()" title="Cambia tema" aria-label="Cambia tema"
             class="inline-flex size-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
-            <svg id="theme-icon-sun" class="size-4 hidden dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
-            <svg id="theme-icon-moon" class="size-4 block dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <svg id="theme-icon-sun" aria-hidden="true" class="size-4 hidden dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            <svg id="theme-icon-moon" aria-hidden="true" class="size-4 block dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
           </button>
 
           <span class="hidden sm:inline-flex items-center gap-1.5 rounded-4xl border bg-card px-2.5 py-1 text-[11px] font-mono text-muted-foreground">
-            <svg class="size-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <svg aria-hidden="true" class="size-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
             <span id="user-display">-</span>
           </span>
 
-          <button type="button" onclick="handleLogout()" title="Esci"
+          <button type="button" onclick="handleLogout()" title="Esci" aria-label="Esci"
             class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-transparent dark:bg-input/30 px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
-            <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
+            <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
             <span class="hidden sm:inline">Esci</span>
           </button>
         </div>
       </div>
 
       <!-- Mobile sub-nav pills -->
-      <div class="flex md:hidden items-center gap-1 px-4 pb-2.5 overflow-x-auto">
-        <button type="button" class="mobile-tab rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer bg-foreground text-background" data-tab="overview" onclick="switchTab('overview')">Quote &amp; Analytics</button>
-        <button type="button" class="mobile-tab rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="rules" onclick="switchTab('rules')">Regole Fallback</button>
-        <button type="button" class="mobile-tab rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="telemetry" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
-        <button type="button" class="mobile-tab rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="benchmarks" onclick="switchTab('benchmarks')">Benchmarks</button>
+      <div class="flex md:hidden items-center gap-1 px-4 pb-2.5 overflow-x-auto" role="tablist" aria-label="Navigazione Console Mobile">
+        <button type="button" role="tab" aria-selected="true" aria-controls="tab-overview" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer bg-foreground text-background" data-tab="overview" onclick="switchTab('overview')">Quote &amp; Analytics</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="tab-rules" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="rules" onclick="switchTab('rules')">Regole Fallback</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="tab-telemetry" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="telemetry" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="tab-benchmarks" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="benchmarks" onclick="switchTab('benchmarks')">Benchmarks</button>
       </div>
     </header>
 
@@ -333,16 +349,16 @@
     <main class="mx-auto w-full max-w-6xl px-4 sm:px-6 py-8 space-y-6">
 
       <!-- ==================== TAB 1: OVERVIEW (QUOTES + ANALYTICS) ==================== -->
-      <div id="tab-overview" class="space-y-6">
+      <div id="tab-overview" role="tabpanel" aria-labelledby="nav-tab-overview" class="space-y-6">
         <div class="flex flex-wrap items-end justify-between gap-4 pb-6 border-b">
           <div class="min-w-0">
             <h1 class="text-2xl font-semibold tracking-tight">Quote Accessibili &amp; Analytics</h1>
             <p class="text-sm text-muted-foreground mt-1">Budget token deduplicato per pool, timer di refresh provider, cooldown e telemetria richieste.</p>
           </div>
           <div class="inline-flex gap-1 rounded-xl border p-1 bg-card" role="tablist" aria-label="Finestra temporale">
-            <button type="button" class="range-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-range="24h" onclick="setAnalyticsRange('24h')">24h</button>
-            <button type="button" class="range-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-range="7d" onclick="setAnalyticsRange('7d')">7d</button>
-            <button type="button" class="range-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-range="30d" onclick="setAnalyticsRange('30d')">30d</button>
+            <button type="button" role="tab" aria-selected="true" class="range-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-range="24h" onclick="setAnalyticsRange('24h')">24h</button>
+            <button type="button" role="tab" aria-selected="false" class="range-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-range="7d" onclick="setAnalyticsRange('7d')">7d</button>
+            <button type="button" role="tab" aria-selected="false" class="range-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-range="30d" onclick="setAnalyticsRange('30d')">30d</button>
           </div>
         </div>
 
@@ -417,22 +433,22 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
                 <span id="model-table-caption" class="text-xs font-medium text-muted-foreground">Dettaglio Modelli Attivi</span>
-                <button type="button" id="provider-filter-chip" onclick="selectProviderFilter('')"
+                <button type="button" id="provider-filter-chip" onclick="selectProviderFilter('')" aria-label="Rimuovi filtro provider"
                   class="hidden items-center gap-1 rounded-4xl border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted transition-colors cursor-pointer">
                   <span id="provider-filter-chip-label">Provider</span>
-                  <span class="text-muted-foreground">&times;</span>
+                  <span class="text-muted-foreground" aria-hidden="true">&times;</span>
                 </button>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
-                <button type="button" id="chain-only-btn" onclick="toggleChainOnly()"
+                <button type="button" id="chain-only-btn" aria-pressed="false" onclick="toggleChainOnly()"
                   class="rounded-xl border px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted"
                   title="Mostra solo modelli attivi nella catena di fallback">
                   Solo in catena
                 </button>
                 <div class="inline-flex gap-1 rounded-xl border p-0.5 bg-background/50" role="group" aria-label="Filtro modelli">
-                  <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-filter="all" onclick="setModelFilter('all')">Tutti</button>
-                  <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="used" onclick="setModelFilter('used')">Con traffico</button>
-                  <button type="button" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="limited" onclick="setModelFilter('limited')">Con limiti</button>
+                  <button type="button" aria-pressed="true" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-filter="all" onclick="setModelFilter('all')">Tutti</button>
+                  <button type="button" aria-pressed="false" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="used" onclick="setModelFilter('used')">Con traffico</button>
+                  <button type="button" aria-pressed="false" class="model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-filter="limited" onclick="setModelFilter('limited')">Con limiti</button>
                 </div>
               </div>
             </div>
@@ -448,10 +464,10 @@
 
             <p id="budget-unpublished-note" class="hidden text-xs text-muted-foreground"></p>
 
-            <button type="button" id="legend-toggle-btn" onclick="toggleLegend()"
+            <button type="button" id="legend-toggle-btn" aria-expanded="false" aria-controls="budget-legend-wrap" onclick="toggleLegend()"
               class="hidden w-full items-center justify-center gap-1 pt-1 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer">
               <span id="legend-toggle-label">Mostra tutti</span>
-              <svg id="legend-toggle-chevron" class="size-3.5 transition-transform duration-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              <svg id="legend-toggle-chevron" aria-hidden="true" class="size-3.5 transition-transform duration-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
             </button>
           </div>
         </section>
@@ -517,7 +533,7 @@
       </div>
 
       <!-- ==================== TAB 2: FALLBACK RULES ==================== -->
-      <div id="tab-rules" class="hidden space-y-6">
+      <div id="tab-rules" role="tabpanel" aria-labelledby="nav-tab-rules" class="hidden space-y-6">
         <div class="flex flex-wrap items-end justify-between gap-4 pb-6 border-b">
           <div class="min-w-0">
             <h1 class="text-2xl font-semibold tracking-tight">Regole di Fallback &amp; Prompt Caching</h1>
@@ -537,15 +553,15 @@
             <div class="flex items-start justify-between gap-4 rounded-2xl border bg-background/50 p-4">
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
-                  <label for="waitAndRetryRpm" class="text-sm font-medium cursor-pointer">In-Place Wait &amp; Retry (429 RPM / TPM)</label>
-                  <span class="rounded-4xl bg-emerald-500/10 text-emerald-400 px-2 py-0.5 text-[10px] font-medium">Consigliato</span>
+                  <span id="lbl-waitAndRetryRpm" class="text-sm font-medium">In-Place Wait &amp; Retry (429 RPM / TPM)</span>
+                  <span class="rounded-4xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[10px] font-medium">Consigliato</span>
                 </div>
                 <p class="text-xs text-muted-foreground leading-relaxed">
                   Quando un provider restituisce 429 con tempo di attesa (es. Gemini <span class="italic">"retry in 15s"</span> o Groq <span class="italic">"try again in 7s"</span>), attende i secondi esatti (+ jitter) e riprova sulla <span class="text-foreground font-medium">stessa identica chiave</span> preservando il prompt caching.
                 </p>
               </div>
               <div class="pt-0.5">
-                <input type="checkbox" id="waitAndRetryRpm" class="sr-only switch-checkbox" />
+                <input type="checkbox" id="waitAndRetryRpm" role="switch" aria-labelledby="lbl-waitAndRetryRpm" class="sr-only switch-checkbox" />
                 <label for="waitAndRetryRpm" class="fllm-switch" aria-label="In-Place Wait & Retry">
                   <span class="fllm-switch-thumb"></span>
                 </label>
@@ -564,7 +580,7 @@
                 </p>
               </div>
               <input type="range" id="maxWaitSeconds" min="2" max="60" step="1" value="15" oninput="updateMaxWaitUi(this.value)" class="fllm-range" />
-              <div id="keepalive-hint" class="hidden rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-300 leading-snug">
+              <div id="keepalive-hint" class="hidden rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300 leading-snug">
                 Con attese &ge; 25s dietro Cloudflare/proxy su stream attivi, imposta <span class="font-mono font-semibold">STREAM_KEEPALIVE_MS=10000</span> nelle ENV di FreeLLMAPI per evitare timeout 524/idle.
               </div>
             </div>
@@ -573,15 +589,15 @@
             <div class="flex items-start justify-between gap-4 rounded-2xl border bg-background/50 p-4">
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
-                  <label for="rotateOnlyOnDailyQuota" class="text-sm font-medium cursor-pointer">Rotazione Solo su Quota Giornaliera</label>
-                  <span class="rounded-4xl bg-amber-500/10 text-amber-400 px-2 py-0.5 text-[10px] font-medium">Anti-Burning</span>
+                  <span id="lbl-rotateOnlyOnDailyQuota" class="text-sm font-medium">Rotazione Solo su Quota Giornaliera</span>
+                  <span class="rounded-4xl bg-amber-500/10 text-amber-700 dark:text-amber-400 px-2 py-0.5 text-[10px] font-medium">Anti-Burning</span>
                 </div>
                 <p class="text-xs text-muted-foreground leading-relaxed">
                   Impedisce di cambiare chiave su rate limit al minuto (RPM/TPM). Autorizza la rotazione <span class="text-foreground font-medium">solo in caso di quota giornaliera esaurita</span> (RPD / reset 24h).
                 </p>
               </div>
               <div class="pt-0.5">
-                <input type="checkbox" id="rotateOnlyOnDailyQuota" class="sr-only switch-checkbox" />
+                <input type="checkbox" id="rotateOnlyOnDailyQuota" role="switch" aria-labelledby="lbl-rotateOnlyOnDailyQuota" class="sr-only switch-checkbox" />
                 <label for="rotateOnlyOnDailyQuota" class="fllm-switch" aria-label="Rotazione Solo su Quota Giornaliera">
                   <span class="fllm-switch-thumb"></span>
                 </label>
@@ -592,7 +608,7 @@
             <div class="flex items-start justify-between gap-4 rounded-2xl border bg-background/50 p-4">
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
-                  <label for="preFlightTpmCheck" class="text-sm font-medium cursor-pointer">Pre-Flight TPM &amp; Contesto Check</label>
+                  <span id="lbl-preFlightTpmCheck" class="text-sm font-medium">Pre-Flight TPM &amp; Contesto Check</span>
                   <span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">Anti-413</span>
                 </div>
                 <p class="text-xs text-muted-foreground leading-relaxed">
@@ -600,7 +616,7 @@
                 </p>
               </div>
               <div class="pt-0.5">
-                <input type="checkbox" id="preFlightTpmCheck" class="sr-only switch-checkbox" />
+                <input type="checkbox" id="preFlightTpmCheck" role="switch" aria-labelledby="lbl-preFlightTpmCheck" class="sr-only switch-checkbox" />
                 <label for="preFlightTpmCheck" class="fllm-switch" aria-label="Pre-Flight TPM Check">
                   <span class="fllm-switch-thumb"></span>
                 </label>
@@ -611,7 +627,7 @@
             <div class="md:col-span-2 flex items-start justify-between gap-4 rounded-2xl border bg-background/50 p-4">
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
-                  <label for="strictSingleProvider" class="text-sm font-medium cursor-pointer">Strict Single-Provider Lock</label>
+                  <span id="lbl-strictSingleProvider" class="text-sm font-medium">Strict Single-Provider Lock</span>
                   <span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">Anti-Rimbalzo</span>
                 </div>
                 <p class="text-xs text-muted-foreground leading-relaxed">
@@ -619,7 +635,7 @@
                 </p>
               </div>
               <div class="pt-0.5">
-                <input type="checkbox" id="strictSingleProvider" class="sr-only switch-checkbox" />
+                <input type="checkbox" id="strictSingleProvider" role="switch" aria-labelledby="lbl-strictSingleProvider" class="sr-only switch-checkbox" />
                 <label for="strictSingleProvider" class="fllm-switch" aria-label="Strict Single-Provider Lock">
                   <span class="fllm-switch-thumb"></span>
                 </label>
@@ -664,7 +680,7 @@
       </div>
 
       <!-- ==================== TAB 3: TELEMETRY (COOLDOWNS, ATTEMPTS & KEYS) ==================== -->
-      <div id="tab-telemetry" class="hidden space-y-6">
+      <div id="tab-telemetry" role="tabpanel" aria-labelledby="nav-tab-telemetry" class="hidden space-y-6">
         <div class="flex flex-wrap items-end justify-between gap-4 pb-6 border-b">
           <div class="min-w-0">
             <h1 class="text-2xl font-semibold tracking-tight">Cooldown, Tentativi &amp; Chiavi</h1>
@@ -708,14 +724,14 @@
                 Registro Tentativi Recenti
               </h2>
               <div class="inline-flex gap-1 rounded-xl border p-0.5 bg-background/50" role="group" aria-label="Filtro tentativi">
-                <button type="button" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-afilter="all" onclick="setAttemptFilter('all')">Tutti</button>
-                <button type="button" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-afilter="errors" onclick="setAttemptFilter('errors')">Errori / 429</button>
-                <button type="button" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-afilter="inplace" onclick="setAttemptFilter('inplace')">In-place</button>
+                <button type="button" aria-pressed="true" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-afilter="all" onclick="setAttemptFilter('all')">Tutti</button>
+                <button type="button" aria-pressed="false" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-afilter="errors" onclick="setAttemptFilter('errors')">Errori / 429</button>
+                <button type="button" aria-pressed="false" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-afilter="inplace" onclick="setAttemptFilter('inplace')">In-place</button>
               </div>
             </div>
             <div class="p-4 overflow-x-auto max-h-[460px] overflow-y-auto">
               <table class="w-full text-left text-xs tabular-nums">
-                <thead>
+                <thead class="sticky top-0 z-10 bg-card">
                   <tr class="text-muted-foreground border-b font-medium">
                     <th class="h-8 pr-2">Modello</th>
                     <th class="h-8 px-2">Chiave</th>
@@ -743,7 +759,7 @@
           </div>
           <div class="p-4 overflow-x-auto max-h-[380px] overflow-y-auto">
             <table class="w-full text-left text-xs tabular-nums">
-              <thead>
+              <thead class="sticky top-0 z-10 bg-card">
                 <tr class="text-muted-foreground border-b font-medium">
                   <th class="h-8 pr-2">ID</th>
                   <th class="h-8 px-2">Provider</th>
@@ -761,7 +777,7 @@
       </div>
 
       <!-- ==================== TAB 4: BENCHMARKS (SOLO CONSULTIVO) ==================== -->
-      <div id="tab-benchmarks" class="hidden space-y-6">
+      <div id="tab-benchmarks" role="tabpanel" aria-labelledby="nav-tab-benchmarks" class="hidden space-y-6">
         <div class="flex flex-wrap items-end justify-between gap-4 pb-6 border-b">
           <div class="min-w-0">
             <h1 class="text-2xl font-semibold tracking-tight">Benchmarks &amp; Capacità Modelli</h1>
@@ -780,22 +796,22 @@
         <!-- UNIFIED TOP CONTROLS (Scope + Category -> drives Bar Chart + Table + Scatter Plot) -->
         <div class="flex flex-wrap items-center justify-between gap-3 rounded-3xl border bg-card p-3.5">
           <div class="inline-flex gap-1 rounded-xl border p-1 bg-background/60" role="group" aria-label="Ambito modelli">
-            <button type="button" class="bench-scope-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-scope="all" onclick="setBenchScope('all')">
-              Tutti con chiave <span id="bench-count-all" class="opacity-70 font-mono"></span>
+            <button type="button" aria-pressed="true" class="bench-scope-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-scope="all" onclick="setBenchScope('all')">
+              Modelli attivi <span id="bench-count-all" class="opacity-70 font-mono"></span>
             </button>
-            <button type="button" class="bench-scope-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-scope="chain" onclick="setBenchScope('chain')">
+            <button type="button" aria-pressed="false" class="bench-scope-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-scope="chain" onclick="setBenchScope('chain')">
               Solo in catena <span id="bench-count-chain" class="opacity-70 font-mono"></span>
             </button>
           </div>
 
           <div class="flex flex-wrap items-center gap-1 rounded-xl border p-1 bg-background/60" role="tablist" aria-label="Categoria benchmark">
-            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-cat="freellmapi" onclick="setBenchCategory('freellmapi')">Intelligenza FreeLLMAPI</button>
-            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="global" onclick="setBenchCategory('global')">Globale</button>
-            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="agentic" onclick="setBenchCategory('agentic')">Agentic</button>
-            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="coding" onclick="setBenchCategory('coding')">Coding</button>
-            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="reasoning" onclick="setBenchCategory('reasoning')">Reasoning</button>
-            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="knowledge" onclick="setBenchCategory('knowledge')">Knowledge</button>
-            <button type="button" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="multimodal" onclick="setBenchCategory('multimodal')">Multimodal</button>
+            <button type="button" role="tab" aria-selected="true" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-cat="freellmapi" onclick="setBenchCategory('freellmapi')">Intelligenza FreeLLMAPI</button>
+            <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="global" onclick="setBenchCategory('global')">Globale</button>
+            <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="agentic" onclick="setBenchCategory('agentic')">Agentic</button>
+            <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="coding" onclick="setBenchCategory('coding')">Coding</button>
+            <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="reasoning" onclick="setBenchCategory('reasoning')">Reasoning</button>
+            <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="knowledge" onclick="setBenchCategory('knowledge')">Knowledge</button>
+            <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="multimodal" onclick="setBenchCategory('multimodal')">Multimodal</button>
           </div>
         </div>
 
@@ -852,7 +868,7 @@
   </div>
 
   <!-- TOAST -->
-  <div id="toast" class="fixed bottom-6 right-6 z-50 rounded-2xl border bg-popover px-4 py-2.5 text-xs font-medium text-popover-foreground shadow-lg transition-opacity duration-300 opacity-0 pointer-events-none flex items-center gap-2">
+  <div id="toast" role="status" aria-live="polite" class="fixed bottom-6 right-6 z-50 rounded-2xl border bg-popover px-4 py-2.5 text-xs font-medium text-popover-foreground shadow-lg transition-opacity duration-300 opacity-0 pointer-events-none flex items-center gap-2">
     <svg class="size-3.5 text-emerald-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
     <span id="toast-msg">Regole salvate con successo</span>
   </div>
@@ -881,8 +897,16 @@
       anyapi: '#0891b2', powertokens: '#7c3aed', puter: '#496bcb', cheapllm: '#c8102e',
       llmkiwi: '#7cb518', tokenreply: '#5b5bd6', modelscope: '#624aff', aihorde: '#dc2626',
       qianfan: '#2932e1', volcengine: '#00b8d9', longcat: '#ffd100', xfyun: '#1f6fd0',
+      tavily: '#f97316', exa: '#2563eb', firecrawl: '#ef4444', linkup: '#10b981',
+      parallel: '#0ea5e9', serpsearch: '#2563eb', keenable: '#7c3aed', brave: '#fb542b',
+      outcrawl: '#0d9488', tinyfish: '#f97316', beatapi: '#8b5cf6',
       apinex: '#06b6d4', onomeo: '#f97316', iteracompute: '#f59e0b',
     };
+
+    function platformColor(platform, fallback = '#94a3b8') {
+      const raw = platform && PLATFORM_COLORS[platform];
+      return raw ? safeThemeBrandHex(raw) : fallback;
+    }
 
     const SHORT_PROVIDER_NAMES = {
       google: 'Google AI Studio', groq: 'Groq', cerebras: 'Cerebras', nvidia: 'NVIDIA NIM',
@@ -938,26 +962,9 @@
     if (!BENCH_CAT_META[benchCategory]) benchCategory = 'freellmapi';
     let lastBenchPayload = null;
     let benchFetchInFlight = false;
+    let dynamicMakerBrands = {};
 
-    const MAKER_COLORS = {
-      google: '#22a559',
-      anthropic: '#d97757',
-      openai: '#52525b',
-      meta: '#0081fb',
-      qwen: '#ff6a00',
-      deepseek: '#4d6bfe',
-      mistral: '#fa520f',
-      nvidia: '#76b900',
-      moonshot: '#6366f1',
-      minimax: '#e11d48',
-      zhipu: '#2563eb',
-      cohere: '#0d9488',
-      baidu: '#2932e1',
-      xai: '#71717a',
-      perplexity: '#20b8cd',
-    };
-
-    // Authentic CC0 vector icon paths (from simple-icons) matching FreeLLMAPI model-maker-icon.tsx
+    // Authentic CC0 vector icon paths (from simple-icons@16.31.0, overwritten dynamically when backend fetches latest simple-icons)
     const MAKER_PATHS = {
       google: 'M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81',
       anthropic: 'M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z',
@@ -988,6 +995,13 @@
       html.classList.toggle('dark', nextDark);
       html.style.colorScheme = nextDark ? 'dark' : 'light';
       localStorage.setItem('fllm_console_theme', nextDark ? 'dark' : 'light');
+      if (lastDbPayload && activeTab === 'overview') {
+        renderTokenUsage(lastDbPayload.tokenUsage);
+        renderAnalytics(lastDbPayload.analytics);
+      } else if (lastDbPayload && activeTab === 'telemetry') {
+        renderTelemetry(lastDbPayload);
+      }
+      if (lastBenchPayload && activeTab === 'benchmarks') renderBenchmarks();
     }
 
     function switchTab(tab) {
@@ -999,20 +1013,48 @@
         if (panel) panel.classList.toggle('hidden', id !== tab);
       }
       document.querySelectorAll('.nav-tab').forEach((btn) => {
-        btn.setAttribute('data-active', btn.dataset.tab === tab ? 'true' : 'false');
+        const active = btn.dataset.tab === tab;
+        btn.setAttribute('data-active', active ? 'true' : 'false');
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
       });
       document.querySelectorAll('.mobile-tab').forEach((btn) => {
         const active = btn.dataset.tab === tab;
-        btn.className = 'mobile-tab rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer ' +
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        btn.className = 'mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:bg-muted');
       });
       if (tab === 'overview') {
+        if (lastDbPayload) {
+          renderTokenUsage(lastDbPayload.tokenUsage);
+          renderAnalytics(lastDbPayload.analytics);
+        }
         requestAnimationFrame(applyLegendHeight);
+      } else if (tab === 'telemetry') {
+        if (lastDbPayload) renderTelemetry(lastDbPayload);
       } else if (tab === 'benchmarks') {
         if (lastBenchPayload) renderBenchmarks();
         else fetchBenchmarks();
       }
     }
+
+    document.addEventListener('keydown', (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      const tabEl = e.target?.closest?.('[role="tab"]');
+      const listEl = tabEl?.closest?.('[role="tablist"]');
+      if (!tabEl || !listEl) return;
+      const tabs = Array.from(listEl.querySelectorAll('[role="tab"]')).filter((el) => el.offsetParent !== null);
+      if (tabs.length < 2) return;
+      const idx = tabs.indexOf(tabEl);
+      if (idx < 0) return;
+      e.preventDefault();
+      let nextIdx = idx;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabs.length - 1;
+      tabs[nextIdx].focus();
+      tabs[nextIdx].click();
+    });
 
     function setAnalyticsRange(range) {
       analyticsRange = range;
@@ -1030,6 +1072,7 @@
       localStorage.setItem('fllm_console_model_filter', mode);
       document.querySelectorAll('.model-filter-btn').forEach((btn) => {
         const active = btn.dataset.filter === mode;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         btn.className = 'model-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
       });
@@ -1073,6 +1116,7 @@
     function updateChainOnlyUi() {
       const btn = document.getElementById('chain-only-btn');
       if (!btn) return;
+      btn.setAttribute('aria-pressed', onlyInChain ? 'true' : 'false');
       btn.className = 'rounded-xl border px-2.5 py-1 text-[11px] transition-colors cursor-pointer ' +
         (onlyInChain ? 'bg-foreground text-background font-medium border-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
     }
@@ -1083,6 +1127,7 @@
       localStorage.setItem('fllm_console_attempt_filter', mode);
       document.querySelectorAll('.attempt-filter-btn').forEach((btn) => {
         const active = btn.dataset.afilter === mode;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         btn.className = 'attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
       });
@@ -1104,10 +1149,14 @@
       }
     }
 
+    function sortDirFor(col) {
+      return modelSort.col === col ? (modelSort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+    }
+
     function sortHeaderHtml(col, label, alignRight = false) {
       const active = modelSort.col === col;
       const arrow = active ? (modelSort.dir === 'asc' ? ' ↑' : ' ↓') : '';
-      return `<button type="button" onclick="toggleModelSort('${col}')" class="inline-flex items-center gap-0.5 hover:text-foreground transition-colors cursor-pointer ${alignRight ? 'ml-auto' : ''} ${active ? 'text-foreground font-semibold' : ''}">${label}${arrow}</button>`;
+      return `<button type="button" onclick="toggleModelSort('${col}')" aria-label="${escapeHtml(label)}, ordina" class="inline-flex items-center gap-0.5 hover:text-foreground transition-colors cursor-pointer ${alignRight ? 'ml-auto' : ''} ${active ? 'text-foreground font-semibold' : ''}">${label}${arrow}</button>`;
     }
 
     function parseSqliteUtcMs(raw) {
@@ -1231,7 +1280,6 @@
           showDashboardView(data.email);
           fetchConfig();
           fetchData();
-          fetchBenchmarks();
         } else {
           showLoginView();
         }
@@ -1261,6 +1309,7 @@
     function setAnalyticsRangeOnlyUi(range) {
       document.querySelectorAll('.range-btn').forEach((btn) => {
         const active = btn.dataset.range === range;
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
         btn.className = 'range-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
       });
@@ -1410,10 +1459,11 @@
       const btn = document.getElementById('legend-toggle-btn');
       if (!wrap || !table || !tbody || !btn) return;
 
-      const fullH = table.scrollHeight + 2;
+      const fullH = Math.max(table.scrollHeight, table.parentElement?.scrollHeight || 0) + 2;
       const collapsible = fullH > LEGEND_COLLAPSED_PX + 8;
       btn.classList.toggle('hidden', !collapsible);
       btn.classList.toggle('flex', collapsible);
+      btn.setAttribute('aria-expanded', String(legendExpanded));
 
       if (collapsible) {
         wrap.style.maxHeight = legendExpanded ? `${fullH}px` : `${LEGEND_COLLAPSED_PX}px`;
@@ -1514,7 +1564,7 @@
         ? 'border-foreground/70 ring-2 ring-foreground/25 bg-background'
         : (dimmed ? 'bg-background/40 opacity-60 hover:opacity-100 hover:border-foreground/30' : 'bg-background/50 hover:border-foreground/35');
       const safeArg = escapeHtml(JSON.stringify(platform));
-      return `role="button" tabindex="0" onclick="selectProviderFilter(${safeArg})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectProviderFilter(${safeArg})}" class="flex flex-col gap-1.5 rounded-2xl border px-3 py-2.5 text-xs tabular-nums cursor-pointer transition-all text-left ${ringCls}" title="${escapeHtml(tipText)}"`;
+      return `aria-pressed="${selected}" onclick="selectProviderFilter(${safeArg})" class="w-full flex flex-col gap-1.5 rounded-2xl border px-3 py-2.5 text-xs tabular-nums cursor-pointer transition-all text-left ${ringCls}" title="${escapeHtml(tipText)}"`;
     }
 
     function renderTokenUsage(tokenUsage) {
@@ -1608,7 +1658,7 @@
               const pRem = Number(p.remaining ?? Math.max(0, p.budget - p.used));
               const pct = (pRem / scale) * 100;
               if (pct <= 0) return '';
-              const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+              const color = platformColor(p.platform);
               const expNote = p.expired > 0 ? `, ${formatTokens(p.expired)} scaduti` : '';
               return `<div title="${escapeHtml(shortProviderName(p.platform))} (${escapeHtml(p.poolKey)}): ${formatTokens(pRem)} spendibili fino a fine mese, ${formatTokens(p.used)} usati${expNote}" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
             })
@@ -1630,7 +1680,7 @@
             (a, b) => b.remaining - a.remaining || (b.monthlyReqRemaining ?? 0) - (a.monthlyReqRemaining ?? 0) || b.budget - a.budget || b.allUsed - a.allUsed || a.platform.localeCompare(b.platform),
           );
           provEl.innerHTML = sortedMonthly.map((p) => {
-            const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+            const color = platformColor(p.platform);
             const refresh = formatRefreshLabel(p.monthlyResetCadence || 'monthly', p.monthlyResetAt, nowMs, false);
             const cdCount = Number(p.activeCooldowns || 0);
             const healthyKeys = Number(p.healthyKeys || 0);
@@ -1656,33 +1706,33 @@
               : `<span class="text-[10px] shrink-0">0 usati</span>`;
 
             const cooldownBadge = cdCount > 0
-              ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
+              ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
               : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
 
             const tip = `${shortProviderName(p.platform)} · ${p.isSharedPool ? 'pool condiviso account' : 'somma per modello'} · clicca per filtrare`;
             return `
-              <div ${providerCardAttrs(p.platform, tip)}>
-                <div class="flex items-center justify-between gap-2 min-w-0">
-                  <div class="flex items-center gap-1.5 min-w-0">
+              <button type="button" ${providerCardAttrs(p.platform, tip)}>
+                <span class="w-full flex items-center justify-between gap-2 min-w-0">
+                  <span class="flex items-center gap-1.5 min-w-0">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
                     <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
                     <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
-                  </div>
+                  </span>
                   ${refresh ? `
                     <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground shrink-0" title="Reset mensile: ${escapeHtml(refresh.title)}">
-                      <svg class="size-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                      <svg aria-hidden="true" class="size-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
                       ${escapeHtml(refresh.text)}
                     </span>` : ''}
-                </div>
-                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <div class="flex items-center gap-1.5 min-w-0">${budgetHtml}${kindBadge}</div>
+                </span>
+                <span class="w-full flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span class="flex items-center gap-1.5 min-w-0">${budgetHtml}${kindBadge}</span>
                   ${usedHtml}
-                </div>
-                <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
+                </span>
+                <span class="w-full flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
                   <span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full ${keyDot}"></span>${healthyKeys}/${totalKeys} chiavi</span>
                   ${cooldownBadge}
-                </div>
-              </div>
+                </span>
+              </button>
             `;
           }).join('');
         }
@@ -1691,9 +1741,9 @@
         if (captionEl) captionEl.innerText = `Modelli Mensili (${filtered.length} · ${remainingDaysInc}g/${daysInMonth}g)`;
         theadEl.innerHTML = `
           <tr>
-            <th class="py-2 pl-3 pr-2">${sortHeaderHtml('name', 'Modello')}</th>
-            <th class="py-2 px-2">${sortHeaderHtml('m_used', 'Usati Mese')}</th>
-            <th class="py-2 px-2">${sortHeaderHtml('m_rem', 'Spendibili / Mese')}</th>
+            <th class="py-2 pl-3 pr-2" aria-sort="${sortDirFor('name')}">${sortHeaderHtml('name', 'Modello')}</th>
+            <th class="py-2 px-2" aria-sort="${sortDirFor('m_used')}">${sortHeaderHtml('m_used', 'Usati Mese')}</th>
+            <th class="py-2 px-2" aria-sort="${sortDirFor('m_rem')}">${sortHeaderHtml('m_rem', 'Spendibili / Mese')}</th>
             <th class="py-2 px-2">Origine Limite</th>
             <th class="py-2 pl-2 pr-3 text-right">Reset</th>
           </tr>
@@ -1703,7 +1753,7 @@
           tbodyEl.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro.</td></tr>';
         } else {
           tbodyEl.innerHTML = filtered.map((m) => {
-            const color = PLATFORM_COLORS[m.platform] || '#94a3b8';
+            const color = platformColor(m.platform);
             const used = Number(m.used || 0);
             const budget = Number(m.budget || 0);
             const rem = m.monthlyRemaining != null ? Number(m.monthlyRemaining) : Math.max(0, budget - used);
@@ -1717,7 +1767,7 @@
               ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Alias -latest già contato nel modello principale (escluso dal totale)">alias dedup</span>'
               : (m.isSharedPool ? '<span class="rounded-4xl bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Condivide lo stesso pool del provider">pool</span>' : '');
             const chainTag = !m.inChain
-              ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground/80" title="Modello non presente nella catena fallback attiva">off catena</span>'
+              ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground/80" title="Modello attivo solo fuori dalla catena fallback">solo chiave</span>'
               : '';
 
             let budgetCell;
@@ -1798,7 +1848,7 @@
             .map((p) => {
               const pct = (p.weeklyTokUsed / totalTokUsed) * 100;
               if (pct <= 0) return '';
-              const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+              const color = platformColor(p.platform);
               return `<div title="${escapeHtml(shortProviderName(p.platform))}: ${formatTokens(p.weeklyTokUsed)} tok (${pct.toFixed(1)}%) · ${numFmt.format(p.weeklyReqUsed || 0)} req negli ultimi 7g" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
             })
             .join('');
@@ -1812,7 +1862,7 @@
             .map((p) => {
               const pct = (p.weeklyTokenBudget / totalTokBudget) * 100;
               if (pct <= 0) return '';
-              const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+              const color = platformColor(p.platform);
               return `<div class="opacity-65" title="${escapeHtml(shortProviderName(p.platform))}: capacità 7g ${formatTokens(p.weeklyTokenBudget)}" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
             })
             .join('');
@@ -1833,7 +1883,7 @@
               || a.platform.localeCompare(b.platform),
           );
           provEl.innerHTML = sortedWeekly.map((p) => {
-            const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+            const color = platformColor(p.platform);
             const cdCount = Number(p.activeCooldowns || 0);
             const healthyKeys = Number(p.healthyKeys || 0);
             const totalKeys = Number(p.totalKeys || 0);
@@ -1855,33 +1905,33 @@
             else if (wReqCap > 0) barPct = Math.min(100, (wReq / wReqCap) * 100);
 
             const cooldownBadge = cdCount > 0
-              ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
+              ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
               : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
 
             const tip = `${shortProviderName(p.platform)} · ultimi 7 giorni · clicca per filtrare`;
             return `
-              <div ${providerCardAttrs(p.platform, tip)}>
-                <div class="flex items-center justify-between gap-2 min-w-0">
-                  <div class="flex items-center gap-1.5 min-w-0">
+              <button type="button" ${providerCardAttrs(p.platform, tip)}>
+                <span class="w-full flex items-center justify-between gap-2 min-w-0">
+                  <span class="flex items-center gap-1.5 min-w-0">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
                     <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
                     <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
-                  </div>
+                  </span>
                   <span class="text-[10px] font-mono text-muted-foreground shrink-0">7d</span>
-                </div>
-                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <div class="flex items-center gap-1.5 min-w-0">${tokHtml}</div>
+                </span>
+                <span class="w-full flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span class="flex items-center gap-1.5 min-w-0">${tokHtml}</span>
                   ${reqHtml}
-                </div>
+                </span>
                 ${barPct !== null ? `
-                  <div class="h-1 w-full rounded-full bg-muted overflow-hidden">
-                    <div class="h-full rounded-full transition-all duration-300" style="width:${barPct.toFixed(1)}%;background-color:${barPct >= 90 ? 'var(--destructive)' : color}"></div>
-                  </div>` : ''}
-                <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
+                  <span class="block h-1 w-full rounded-full bg-muted overflow-hidden">
+                    <span class="block h-full rounded-full transition-all duration-300" style="width:${barPct.toFixed(1)}%;background-color:${barPct >= 90 ? 'var(--destructive)' : color}"></span>
+                  </span>` : ''}
+                <span class="w-full flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
                   <span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full ${keyDot}"></span>${healthyKeys}/${totalKeys} chiavi</span>
                   ${cooldownBadge}
-                </div>
-              </div>
+                </span>
+              </button>
             `;
           }).join('');
         }
@@ -1889,11 +1939,11 @@
         if (captionEl) captionEl.innerText = `Modelli Settimana 7d (${filtered.length})`;
         theadEl.innerHTML = `
           <tr>
-            <th class="py-2 pl-3 pr-2">${sortHeaderHtml('name', 'Modello')}</th>
-            <th class="py-2 px-2">${sortHeaderHtml('w_used', 'Usati 7g')}</th>
-            <th class="py-2 px-2">${sortHeaderHtml('w_budget', 'Cap. 7g (×7)')}</th>
+            <th class="py-2 pl-3 pr-2" aria-sort="${sortDirFor('name')}">${sortHeaderHtml('name', 'Modello')}</th>
+            <th class="py-2 px-2" aria-sort="${sortDirFor('w_used')}">${sortHeaderHtml('w_used', 'Usati 7g')}</th>
+            <th class="py-2 px-2" aria-sort="${sortDirFor('w_budget')}">${sortHeaderHtml('w_budget', 'Cap. 7g (×7)')}</th>
             <th class="py-2 px-2">Richieste 7g</th>
-            <th class="py-2 pl-2 pr-3 text-right">${sortHeaderHtml('rpd', 'RPD Oggi', true)}</th>
+            <th class="py-2 pl-2 pr-3 text-right" aria-sort="${sortDirFor('rpd')}">${sortHeaderHtml('rpd', 'RPD Oggi', true)}</th>
           </tr>
         `;
 
@@ -1901,7 +1951,7 @@
           tbodyEl.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro.</td></tr>';
         } else {
           tbodyEl.innerHTML = filtered.map((m) => {
-            const color = PLATFORM_COLORS[m.platform] || '#94a3b8';
+            const color = platformColor(m.platform);
             const wTok = Number(m.weeklyTokUsed || 0);
             const wCap = Number(m.weeklyTokenBudget || 0);
             const wReq = Number(m.weeklyReqUsed || 0);
@@ -1914,7 +1964,7 @@
               ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">alias</span>'
               : (m.isSharedPool ? '<span class="rounded-4xl bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">pool</span>' : '');
             const chainTag = !m.inChain
-              ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground/80">off catena</span>'
+              ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground/80" title="Modello attivo solo fuori dalla catena fallback">solo chiave</span>'
               : '';
 
             let capCell;
@@ -2001,7 +2051,7 @@
               const rem = Number(p.dailyTokenRemaining || 0);
               const pct = (rem / scale) * 100;
               if (pct <= 0) return '';
-              const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+              const color = platformColor(p.platform);
               const kindTxt = p.dailyTokenKind === 'tpd_real' ? 'TPD reale' : (p.dailyTokenKind === 'monthly_paced' ? 'Quota mese/g' : 'Stima/g');
               return `<div title="${escapeHtml(shortProviderName(p.platform))} (${escapeHtml(p.poolKey)} · ${kindTxt}): ${formatTokens(rem)}/${formatTokens(p.dailyTokenBudget)} tok rimanenti oggi (${formatTokens(p.tpdUsed)} spesi)" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
             })
@@ -2021,7 +2071,7 @@
           provEl.innerHTML = '<div class="text-xs text-muted-foreground py-2">Nessun provider attivo nel profilo corrente.</div>';
         } else {
           provEl.innerHTML = providers.map((p) => {
-            const color = PLATFORM_COLORS[p.platform] || '#94a3b8';
+            const color = platformColor(p.platform);
             const refresh = formatRefreshLabel(p.resetCadence, p.resetAt, nowMs, false);
             const cdCount = Number(p.activeCooldowns || 0);
             const healthyKeys = Number(p.healthyKeys || 0);
@@ -2054,39 +2104,39 @@
 
             const liveRpm = Number(p.rpmUsed || 0);
             const cooldownBadge = cdCount > 0
-              ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
+              ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
               : (liveRpm > 0
-                ? `<span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${liveRpm} rpm/m</span>`
+                ? `<span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${liveRpm} rpm/m</span>`
                 : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`);
 
             const tip = `${shortProviderName(p.platform)} · ${p.isSharedPool ? 'pool condiviso account' : 'quota per modello'}${refresh ? ' · ' + refresh.title : ''} · clicca per filtrare`;
             return `
-              <div ${providerCardAttrs(p.platform, tip)}>
-                <div class="flex items-center justify-between gap-2 min-w-0">
-                  <div class="flex items-center gap-1.5 min-w-0">
+              <button type="button" ${providerCardAttrs(p.platform, tip)}>
+                <span class="w-full flex items-center justify-between gap-2 min-w-0">
+                  <span class="flex items-center gap-1.5 min-w-0">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
                     <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
                     <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
-                  </div>
+                  </span>
                   ${refresh ? `
                     <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground shrink-0" title="Prossimo refresh: ${escapeHtml(refresh.title)}">
-                      <svg class="size-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                      <svg aria-hidden="true" class="size-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
                       ${escapeHtml(refresh.text)}
                     </span>` : ''}
-                </div>
-                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <div class="flex items-center gap-1.5 min-w-0">${tokHtml}${tokBadge}</div>
+                </span>
+                <span class="w-full flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span class="flex items-center gap-1.5 min-w-0">${tokHtml}${tokBadge}</span>
                   ${rpdHtml}
-                </div>
+                </span>
                 ${primaryBarPct !== null ? `
-                  <div class="h-1 w-full rounded-full bg-muted overflow-hidden">
-                    <div class="h-full rounded-full transition-all duration-300" style="width:${primaryBarPct.toFixed(1)}%;background-color:${primaryBarPct >= 90 ? 'var(--destructive)' : color}"></div>
-                  </div>` : ''}
-                <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
+                  <span class="block h-1 w-full rounded-full bg-muted overflow-hidden">
+                    <span class="block h-full rounded-full transition-all duration-300" style="width:${primaryBarPct.toFixed(1)}%;background-color:${primaryBarPct >= 90 ? 'var(--destructive)' : color}"></span>
+                  </span>` : ''}
+                <span class="w-full flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[10px] text-muted-foreground">
                   <span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full ${keyDot}"></span>${healthyKeys}/${totalKeys} chiavi</span>
                   ${cooldownBadge}
-                </div>
-              </div>
+                </span>
+              </button>
             `;
           }).join('');
         }
@@ -2095,10 +2145,10 @@
         if (captionEl) captionEl.innerText = `Modelli Operativi Oggi (${filtered.length})`;
         theadEl.innerHTML = `
           <tr>
-            <th class="py-2 pl-3 pr-2">${sortHeaderHtml('name', 'Modello')}</th>
-            <th class="py-2 px-2">${sortHeaderHtml('used', 'Token Spesi')}</th>
-            <th class="py-2 px-2">${sortHeaderHtml('rem', 'Residui / TPD')}</th>
-            <th class="py-2 px-2">${sortHeaderHtml('rpd', 'RPD Oggi')}</th>
+            <th class="py-2 pl-3 pr-2" aria-sort="${sortDirFor('name')}">${sortHeaderHtml('name', 'Modello')}</th>
+            <th class="py-2 px-2" aria-sort="${sortDirFor('used')}">${sortHeaderHtml('used', 'Token Spesi')}</th>
+            <th class="py-2 px-2" aria-sort="${sortDirFor('rem')}">${sortHeaderHtml('rem', 'Residui / TPD')}</th>
+            <th class="py-2 px-2" aria-sort="${sortDirFor('rpd')}">${sortHeaderHtml('rpd', 'RPD Oggi')}</th>
             <th class="py-2 px-2">Rate / Live 1m</th>
             <th class="py-2 pl-2 pr-3 text-right">Reset</th>
           </tr>
@@ -2108,13 +2158,13 @@
           tbodyEl.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro selezionato.</td></tr>';
         } else {
           tbodyEl.innerHTML = filtered.map((m) => {
-            const color = PLATFORM_COLORS[m.platform] || '#94a3b8';
+            const color = platformColor(m.platform);
             const refresh = formatRefreshLabel(m.resetCadence, m.resetAt, nowMs, true);
             const aliasTag = m.isAliasDuplicate
               ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Alias -latest: condivide la quota del fratello attivo">alias</span>'
               : (m.isSharedPool ? '<span class="rounded-4xl bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Condivide lo stesso pool del provider">pool</span>' : '');
             const chainTag = !m.inChain
-              ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground/80" title="Modello non presente nella catena fallback attiva">off catena</span>'
+              ? '<span class="rounded-4xl border px-1 py-0.5 text-[9px] text-muted-foreground/80" title="Modello attivo solo fuori dalla catena fallback">solo chiave</span>'
               : '';
 
             const spesiCell = `<span class="font-mono ${m.tpdUsed > 0 ? 'text-foreground font-medium' : 'text-muted-foreground'}">${m.tpdUsed > 0 ? formatTokens(m.tpdUsed) : '0'}</span>`;
@@ -2156,12 +2206,12 @@
             const capTpm = m.scaledTpmLimit || m.tpmLimit;
             const rateParts = [];
             if (liveRpm > 0) {
-              rateParts.push(`<span class="text-emerald-400 font-medium">${liveRpm}${capRpm ? '/' + capRpm : ''} RPM</span>`);
+              rateParts.push(`<span class="text-emerald-700 dark:text-emerald-400 font-medium">${liveRpm}${capRpm ? '/' + capRpm : ''} RPM</span>`);
             } else if (m.rpmLimit != null && m.rpmLimit > 0) {
               rateParts.push(`${m.rpmLimit} RPM`);
             }
             if (liveTpm > 0) {
-              rateParts.push(`<span class="text-emerald-400 font-medium">${formatTokens(liveTpm)}${capTpm ? '/' + formatTokens(capTpm) : ''} TPM</span>`);
+              rateParts.push(`<span class="text-emerald-700 dark:text-emerald-400 font-medium">${formatTokens(liveTpm)}${capTpm ? '/' + formatTokens(capTpm) : ''} TPM</span>`);
             } else if (m.tpmLimit != null && m.tpmLimit > 0) {
               rateParts.push(`${formatTokens(m.tpmLimit)} TPM`);
             }
@@ -2262,15 +2312,16 @@
       }
 
       const w = 560, h = 210;
-      const pad = { top: 12, right: 12, bottom: 26, left: 40 };
-      const innerW = w - pad.left - pad.right;
-      const innerH = h - pad.top - pad.bottom;
-
       const maxVal = Math.max(
         1,
         ...timeline.map((d) => Math.max(Number(d[config.keyA] || 0), Number(d[config.keyB] || 0))),
       );
       const yTicks = [0, 0.25, 0.5, 0.75, 1];
+      const maxTickLen = Math.max(...yTicks.map((t) => String(config.formatY(Math.round(maxVal * t))).length));
+      const pad = { top: 12, right: 14, bottom: 26, left: Math.max(42, Math.min(72, Math.round(maxTickLen * 6.5 + 12))) };
+      const innerW = w - pad.left - pad.right;
+      const innerH = h - pad.top - pad.bottom;
+
       const count = timeline.length;
       const xPos = (idx) => count === 1 ? pad.left + innerW / 2 : pad.left + (idx / (count - 1)) * innerW;
       const yPos = (val) => pad.top + innerH - (val / maxVal) * innerH;
@@ -2289,10 +2340,15 @@
         `;
       }).join('');
 
-      const step = Math.max(1, Math.ceil(count / 6));
+      let lastLabelX = -Infinity;
       const xLabels = timeline.map((d, i) => {
-        if (i % step !== 0 && i !== count - 1) return '';
-        return `<text x="${xPos(i).toFixed(1)}" y="${h - 6}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="var(--font-mono)">${escapeHtml(formatTickLabel(d.timestamp, config.range))}</text>`;
+        const cx = xPos(i);
+        const isLast = i === count - 1;
+        if (count > 1) {
+          if (cx - lastLabelX < (isLast ? 42 : 52)) return '';
+        }
+        lastLabelX = cx;
+        return `<text x="${cx.toFixed(1)}" y="${h - 6}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="var(--font-mono)">${escapeHtml(formatTickLabel(d.timestamp, config.range))}</text>`;
       }).join('');
 
       const singleDots = count === 1
@@ -2302,14 +2358,16 @@
 
       const hoverTargets = timeline.map((d, i) => {
         const cx = xPos(i);
-        const sliceW = count === 1 ? innerW : Math.max(12, innerW / Math.max(1, count - 1));
-        const rx = Math.max(pad.left, cx - sliceW / 2);
-        return `<rect x="${rx.toFixed(1)}" y="${pad.top}" width="${sliceW.toFixed(1)}" height="${innerH}" fill="transparent"
-          data-idx="${i}" class="chart-hover-col cursor-crosshair" />`;
+        const leftBound = i === 0 ? pad.left : (xPos(i - 1) + cx) / 2;
+        const rightBound = i === count - 1 ? w - pad.right : (cx + xPos(i + 1)) / 2;
+        const rx = Math.max(pad.left, leftBound);
+        const rw = Math.max(4, Math.min(w - pad.right, rightBound) - rx);
+        return `<rect x="${rx.toFixed(1)}" y="${pad.top}" width="${rw.toFixed(1)}" height="${innerH}" fill="transparent"
+          tabindex="0" role="button" aria-label="${escapeHtml(d.timestamp + ': ' + config.formatY(d[config.keyA]))}" data-idx="${i}" class="chart-hover-col cursor-crosshair outline-none" />`;
       }).join('');
 
       container.innerHTML = `
-        <svg viewBox="0 0 ${w} ${h}" class="w-full h-[210px] overflow-visible select-none">
+        <svg viewBox="0 0 ${w} ${h}" class="w-full h-auto aspect-[560/210] overflow-visible select-none">
           ${gridLines}
           <line x1="${pad.left}" y1="${pad.top + innerH}" x2="${w - pad.right}" y2="${pad.top + innerH}" stroke="var(--border)" />
           ${xLabels}
@@ -2329,8 +2387,15 @@
       const dotA = container.querySelector('.chart-dot-a');
       const dotB = container.querySelector('.chart-dot-b');
 
+      const hideChartTip = () => {
+        if (tip) tip.classList.add('hidden');
+        if (crosshair) crosshair.classList.add('hidden');
+        if (dotA) dotA.classList.add('hidden');
+        if (dotB) dotB.classList.add('hidden');
+      };
+
       container.querySelectorAll('.chart-hover-col').forEach((el) => {
-        el.addEventListener('mouseenter', () => {
+        const showChartTip = () => {
           const idx = Number(el.dataset.idx);
           const d = timeline[idx];
           if (!d || !tip) return;
@@ -2355,13 +2420,12 @@
             `<div class="flex items-center gap-1.5"><span class="size-1.5 rounded-full" style="background:${config.strokeA}"></span>${escapeHtml(config.labelA)}: <span class="font-mono font-medium text-foreground">${config.formatY(d[config.keyA])}</span></div>` +
             `<div class="flex items-center gap-1.5"><span class="size-1.5 rounded-full" style="background:${config.strokeB}"></span>${escapeHtml(config.labelB)}: <span class="font-mono font-medium text-foreground">${config.formatY(d[config.keyB])}</span></div>`;
           tip.classList.remove('hidden');
-        });
-        el.addEventListener('mouseleave', () => {
-          if (tip) tip.classList.add('hidden');
-          if (crosshair) crosshair.classList.add('hidden');
-          if (dotA) dotA.classList.add('hidden');
-          if (dotB) dotB.classList.add('hidden');
-        });
+        };
+        el.addEventListener('mouseenter', showChartTip);
+        el.addEventListener('focus', showChartTip);
+        el.addEventListener('click', showChartTip);
+        el.addEventListener('mouseleave', hideChartTip);
+        el.addEventListener('blur', hideChartTip);
       });
     }
 
@@ -2383,7 +2447,7 @@
       const maxReq = Math.max(1, ...byPlatform.map((r) => r.requests));
       reqEl.innerHTML = `<div class="space-y-2.5">` + byPlatform.map((r) => {
         const pct = Math.max(2, (r.requests / maxReq) * 100);
-        const color = PLATFORM_COLORS[r.platform] || 'var(--foreground)';
+        const color = platformColor(r.platform, 'var(--foreground)');
         return `
           <div class="space-y-1 text-xs tabular-nums">
             <div class="flex items-center justify-between gap-2">
@@ -2506,7 +2570,7 @@
             <td class="py-2.5 pr-2 font-medium">${escapeHtml(shortProviderName(c.platform))}</td>
             <td class="py-2.5 px-2 font-mono text-muted-foreground">${escapeHtml(c.model_id)}</td>
             <td class="py-2.5 px-2 font-mono text-muted-foreground">#${escapeHtml(c.key_id)}</td>
-            <td class="py-2.5 pl-2 text-right font-mono font-medium ${c.isExpired ? 'text-muted-foreground' : 'text-amber-400'}" ${expiresMs > 0 ? `data-expires-ms="${expiresMs}"` : ''}>
+            <td class="py-2.5 pl-2 text-right font-mono font-medium ${c.isExpired ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400'}" ${expiresMs > 0 ? `data-expires-ms="${expiresMs}"` : ''}>
               ${c.isExpired ? 'Scaduto' : c.remainingSec + 's'}
             </td>
           </tr>`;
@@ -2533,10 +2597,10 @@
           const badgeClass = isOk
             ? 'bg-secondary text-secondary-foreground'
             : isRateLimit
-              ? 'bg-amber-600/15 text-amber-400'
+              ? 'bg-amber-600/15 text-amber-700 dark:text-amber-400'
               : 'bg-destructive/10 text-destructive';
           const inPlaceBadge = a.recovered_in_place
-            ? `<span class="ml-1.5 rounded-full bg-emerald-500/15 text-emerald-400 px-1.5 py-0.5 text-[10px] font-sans">Recuperato in-place</span>`
+            ? `<span class="ml-1.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 text-[10px] font-sans">Recuperato in-place</span>`
             : '';
           const hopSuffix = (a.total_hops && a.total_hops > 1)
             ? ` · hop ${(Number(a.ordinal) || 0) + 1}/${a.total_hops}`
@@ -2545,7 +2609,7 @@
             ? `<div class="text-[10px] text-muted-foreground font-mono">${escapeHtml(a.platform)} · Req #${a.request_id}${hopSuffix}</div>`
             : `<div class="text-[10px] text-muted-foreground font-mono">${escapeHtml(a.platform)}</div>`;
           const inlineErr = (!isOk && a.error_summary)
-            ? `<div class="mt-0.5 text-[10px] font-sans ${isRateLimit ? 'text-amber-400/90' : 'text-destructive/90'} truncate max-w-[260px]" title="${escapeHtml(a.error_summary)}">${escapeHtml(a.error_summary)}</div>`
+            ? `<div class="mt-0.5 text-[10px] font-sans ${isRateLimit ? 'text-amber-700/90 dark:text-amber-400/90' : 'text-destructive/90'} truncate max-w-[260px]" title="${escapeHtml(a.error_summary)}">${escapeHtml(a.error_summary)}</div>`
             : '';
           const idPart = a.resolved_key_id != null ? `#${a.resolved_key_id}` : `K${a.key_ordinal ?? '?'}`;
           const ordPart = a.resolved_key_id != null && a.key_ordinal != null ? ` (K${a.key_ordinal})` : '';
@@ -2570,7 +2634,7 @@
         keysTbody.innerHTML = data.keys.map((k) => {
           const status = k.enabled ? (k.status || 'unknown') : 'disabled';
           const dot = k.enabled ? (STATUS_DOT[status] || STATUS_DOT.unknown) : 'bg-muted-foreground/30';
-          const color = PLATFORM_COLORS[k.platform] || '#94a3b8';
+          const color = platformColor(k.platform);
           return `
             <tr class="hover:bg-muted/50 transition-colors">
               <td class="py-2 pr-2 font-mono text-muted-foreground">#${escapeHtml(k.id)}</td>
@@ -2595,16 +2659,26 @@
     }
 
     // ── Main Poll Loop (8s DB sync + visibility pause + local ticks) ──────
+    let fetchAbortController = null;
+    let fetchSeq = 0;
+
     async function fetchData(force = false) {
       if (!authToken) return;
       if (document.hidden && !force) return;
+      if (fetchAbortController) fetchAbortController.abort();
+      const ctrl = new AbortController();
+      fetchAbortController = ctrl;
+      const mySeq = ++fetchSeq;
       try {
         const tzOffset = -new Date().getTimezoneOffset();
         const res = await fetch(`/api/database?range=${encodeURIComponent(analyticsRange)}&tzOffset=${tzOffset}`, {
           headers: authHeaders(),
+          signal: ctrl.signal,
         });
+        if (mySeq !== fetchSeq) return;
         if (res.status === 401) return handleLogout();
         const data = await res.json();
+        if (mySeq !== fetchSeq) return;
         lastDbPayload = data;
 
         const dot = document.getElementById('db-status-dot');
@@ -2616,7 +2690,7 @@
         } else {
           dot.className = 'size-2 rounded-full bg-amber-500';
           txt.innerText = 'DB in attesa';
-          txt.className = 'font-mono text-[11px] text-amber-400';
+          txt.className = 'font-mono text-[11px] text-amber-700 dark:text-amber-400';
         }
 
         document.getElementById('stat-total-keys').innerText = data.summary?.totalKeys ?? 0;
@@ -2625,15 +2699,19 @@
         const cooldownCount = data.summary?.activeCooldowns ?? 0;
         const cooldownElem = document.getElementById('stat-active-cooldowns');
         cooldownElem.innerText = cooldownCount;
-        cooldownElem.className = 'text-xl font-semibold tabular-nums mt-1 font-mono ' + (cooldownCount > 0 ? 'text-amber-400' : '');
+        cooldownElem.className = 'text-xl font-semibold tabular-nums mt-1 font-mono ' + (cooldownCount > 0 ? 'text-amber-700 dark:text-amber-400' : '');
 
         const recoveries = data.summary?.inPlaceRecoveries ?? 0;
         document.getElementById('stat-recoveries').innerText = `${recoveries} recuper${recoveries === 1 ? 'o' : 'i'} in-place`;
 
-        renderTokenUsage(data.tokenUsage);
-        renderAnalytics(data.analytics);
-        renderTelemetry(data);
+        if (activeTab === 'overview') {
+          renderTokenUsage(data.tokenUsage);
+          renderAnalytics(data.analytics);
+        } else if (activeTab === 'telemetry') {
+          renderTelemetry(data);
+        }
       } catch (e) {
+        if (e?.name === 'AbortError') return;
         console.error('Failed to fetch DB telemetry:', e);
       }
     }
@@ -2653,11 +2731,13 @@
     function updateBenchControlsUi() {
       document.querySelectorAll('.bench-scope-btn').forEach((btn) => {
         const active = btn.dataset.scope === benchScope;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         btn.className = 'bench-scope-btn rounded-lg px-3 py-1 text-xs transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
       });
       document.querySelectorAll('.bench-cat-btn').forEach((btn) => {
         const active = btn.dataset.cat === benchCategory;
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
         btn.className = 'bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
       });
@@ -2679,13 +2759,37 @@
       renderBenchmarks();
     }
 
-    function makerColor(maker) {
-      return MAKER_COLORS[maker] || '#94a3b8';
+    function safeThemeBrandHex(hex) {
+      if (!hex || typeof hex !== 'string' || !/^#[0-9a-f]{6}$/i.test(hex)) return hex || '#94a3b8';
+      const isDark = document.documentElement.classList.contains('dark');
+      const r = parseInt(hex.slice(1, 3), 16) / 255;
+      const g = parseInt(hex.slice(3, 5), 16) / 255;
+      const b = parseInt(hex.slice(5, 7), 16) / 255;
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (isDark && lum < 0.06) return '#a1a1aa';
+      if (!isDark && lum > 0.92) return '#52525b';
+      return hex;
     }
 
-    function renderMakerIconInline(maker, titleText = '') {
-      const pathD = MAKER_PATHS[maker] || FALLBACK_SPARKLE_PATH;
-      const color = MAKER_PATHS[maker] ? makerColor(maker) : 'var(--muted-foreground)';
+    function makerColor(maker, platform) {
+      // 1. FreeLLMAPI official platformColors (google -> #4285f4, mistral -> #f59e0b, nvidia -> #76b900, zhipu -> #06b6d4, cohere -> #d946ef)
+      if (maker && PLATFORM_COLORS[maker]) return platformColor(maker);
+      if (maker === 'baidu' && PLATFORM_COLORS.qianfan) return platformColor('qianfan');
+      // 2. Dynamic official brand hex fetched from simple-icons@16.31.0 (matching FreeLLMAPI model-maker-icon.tsx)
+      if (maker && dynamicMakerBrands[maker]?.hex) return safeThemeBrandHex(dynamicMakerBrands[maker].hex);
+      // 3. Host platform official color from FreeLLMAPI routing.ts (e.g. groq/cerebras/openrouter)
+      if (platform && PLATFORM_COLORS[platform]) return platformColor(platform);
+      return '#94a3b8';
+    }
+
+    function makerSvgPath(maker) {
+      return (maker && (dynamicMakerBrands[maker]?.path || MAKER_PATHS[maker])) || FALLBACK_SPARKLE_PATH;
+    }
+
+    function renderMakerIconInline(maker, platform, titleText = '') {
+      const hasBrand = Boolean(maker && (dynamicMakerBrands[maker]?.path || MAKER_PATHS[maker]));
+      const pathD = escapeHtml(makerSvgPath(maker));
+      const color = hasBrand ? safeThemeBrandHex(dynamicMakerBrands[maker]?.hex || PLATFORM_COLORS[maker] || (maker === 'baidu' ? PLATFORM_COLORS.qianfan : '') || makerColor(maker, platform)) : 'var(--muted-foreground)';
       const titleAttr = titleText ? ` title="${escapeHtml(titleText)}"` : '';
       return `<span class="inline-flex shrink-0 items-center justify-center"${titleAttr}><svg viewBox="0 0 24 24" class="size-3.5" fill="${color}" aria-hidden="true"><path d="${pathD}"/></svg></span>`;
     }
@@ -2769,6 +2873,9 @@
       }
 
       const payload = lastBenchPayload;
+      if (payload.makerBrands && typeof payload.makerBrands === 'object') {
+        dynamicMakerBrands = payload.makerBrands;
+      }
       const allModels = payload.models || [];
       const chainModels = allModels.filter((m) => m.inChain);
 
@@ -2812,7 +2919,7 @@
         return;
       }
 
-      const padL = 22, padR = 26, padT = 26, barAreaH = 175;
+      const padL = 76, padR = 26, padT = 26, barAreaH = 175;
       const baseY = padT + barAreaH;
       const stepW = 46;
       const barW = 24;
@@ -2824,25 +2931,29 @@
         const val = Number(m.scores[cat]);
         const cx = padL + i * stepW + stepW / 2;
         const x = cx - barW / 2;
+        const hasPositiveVal = val > 0;
         const rawH = (val / maxVal) * barAreaH;
-        const bh = Math.max(6, rawH);
-        const topY = baseY - bh;
+        const bh = hasPositiveVal ? Math.max(6, rawH) : 0;
+        const topY = hasPositiveVal ? baseY - bh : baseY;
         const r = Math.min(4, bh / 2);
-        const color = makerColor(m.maker);
+        const color = makerColor(m.maker, m.platform);
         const label = m.displayName.length > 21 ? m.displayName.slice(0, 19) + '…' : m.displayName;
-        const pathD = MAKER_PATHS[m.maker] || FALLBACK_SPARKLE_PATH;
-        const iconFill = MAKER_PATHS[m.maker] ? color : 'var(--muted-foreground)';
+        const hasBrand = Boolean(m.maker && (dynamicMakerBrands[m.maker]?.path || MAKER_PATHS[m.maker]));
+        const pathD = escapeHtml(makerSvgPath(m.maker));
+        const iconFill = hasBrand ? safeThemeBrandHex(dynamicMakerBrands[m.maker]?.hex || color) : 'var(--muted-foreground)';
         const tip = `${m.displayName} (${shortProviderName(m.platform)}) · ${meta.label}: ${fmtScore(val)}${m.scoreTooltip?.[cat] ? '\n' + m.scoreTooltip[cat] : ''}${m.avgLatencyMs != null ? '\nLatenza media: ' + fmtLatencyShort(m.avgLatencyMs) : ''}`;
         const pctLabel = Math.round(val) + '%';
 
         // Vertical bar with rounded top corners matching Artificial Analysis style
-        const barPath = `M${x.toFixed(1)},${baseY} L${x.toFixed(1)},${(topY + r).toFixed(1)} Q${x.toFixed(1)},${topY.toFixed(1)} ${(x + r).toFixed(1)},${topY.toFixed(1)} L${(x + barW - r).toFixed(1)},${topY.toFixed(1)} Q${(x + barW).toFixed(1)},${topY.toFixed(1)} ${(x + barW).toFixed(1)},${(topY + r).toFixed(1)} L${(x + barW).toFixed(1)},${baseY} Z`;
+        const barPath = hasPositiveVal
+          ? `<path d="M${x.toFixed(1)},${baseY} L${x.toFixed(1)},${(topY + r).toFixed(1)} Q${x.toFixed(1)},${topY.toFixed(1)} ${(x + r).toFixed(1)},${topY.toFixed(1)} L${(x + barW - r).toFixed(1)},${topY.toFixed(1)} Q${(x + barW).toFixed(1)},${topY.toFixed(1)} ${(x + barW).toFixed(1)},${(topY + r).toFixed(1)} L${(x + barW).toFixed(1)},${baseY} Z" fill="${color}" />`
+          : '';
 
         return `
           <g class="cursor-help group" opacity="${m.inChain || benchScope === 'chain' ? '1' : '0.88'}">
             <title>${escapeHtml(tip)}</title>
             <text x="${cx.toFixed(1)}" y="${(topY - 6).toFixed(1)}" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="600" font-family="var(--font-mono)">${pctLabel}</text>
-            <path d="${barPath}" fill="${color}" />
+            ${barPath}
             <g transform="translate(${(cx - 7.5).toFixed(1)}, ${(baseY + 7).toFixed(1)}) scale(0.625)">
               <path d="${pathD}" fill="${iconFill}" />
             </g>
@@ -2853,7 +2964,7 @@
 
       chartEl.innerHTML = `
         <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="select-none overflow-visible">
-          <line x1="${padL - 8}" y1="${baseY}" x2="${W - padR + 8}" y2="${baseY}" stroke="var(--border)" />
+          <line x1="${Math.max(12, padL - 12)}" y1="${baseY}" x2="${W - padR + 8}" y2="${baseY}" stroke="var(--border)" />
           ${barsSvg}
         </svg>
       `;
@@ -2910,7 +3021,7 @@
         if (m.supportsTools) specs.push('Tools');
         if (m.accessibility) specs.push(m.accessibility);
         const chainTag = m.inChain
-          ? '<span class="rounded-4xl bg-emerald-500/15 text-emerald-400 px-1.5 py-0.5 text-[9px] font-mono">catena #' + escapeHtml(m.priority) + '</span>'
+          ? '<span class="rounded-4xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 text-[9px] font-mono">catena #' + escapeHtml(m.priority) + '</span>'
           : '<span class="rounded-4xl border px-1.5 py-0.5 text-[9px] text-muted-foreground/80">solo chiave</span>';
 
         const scoreCells = cols.map((c) => {
@@ -2933,7 +3044,7 @@
             <td class="py-2.5 pl-4 pr-2 font-mono text-muted-foreground">${idx + 1}</td>
             <td class="py-2.5 px-2">
               <div class="flex items-center gap-2 min-w-0">
-                ${renderMakerIconInline(m.maker, m.organization || m.maker)}
+                ${renderMakerIconInline(m.maker, m.platform, m.organization || m.maker)}
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5 min-w-0">
                     <span class="font-medium text-foreground truncate max-w-[200px]" title="${escapeHtml(m.modelId)}">${escapeHtml(m.displayName)}</span>
@@ -3022,21 +3133,42 @@
         `;
       }
 
+      const placedLabels = [];
       const dotsSvg = pts.map((m, idx) => {
-        const cx = xPos(m.avgLatencyMs).toFixed(1);
-        const cy = yPos(m.scores[activeCat]).toFixed(1);
-        const color = makerColor(m.maker);
+        const cxNum = xPos(m.avgLatencyMs);
+        const cyNum = yPos(m.scores[activeCat]);
+        const cx = cxNum.toFixed(1);
+        const cy = cyNum.toFixed(1);
+        const color = makerColor(m.maker, m.platform);
         const shortLbl = m.displayName.length > 16 ? m.displayName.slice(0, 14) + '…' : m.displayName;
+        const flipLeft = cxNum > w - pad.right - 95;
+        const anchor = flipLeft ? 'end' : 'start';
+        const lx = flipLeft ? cxNum - 9 : cxNum + 9;
+        const approxW = shortLbl.length * 5.6 + 6;
+        const bx1 = flipLeft ? lx - approxW : lx;
+        const bx2 = flipLeft ? lx : lx + approxW;
+
+        let chosenY = cyNum + 3;
+        for (const dy of [0, -11, 11, -22, 22]) {
+          const tryY = Math.max(pad.top + 10, Math.min(pad.top + innerH - 4, cyNum + 3 + dy));
+          const collides = placedLabels.some((p) => !(bx2 < p.x1 || bx1 > p.x2 || Math.abs(tryY - p.y) >= 11));
+          if (!collides) {
+            chosenY = tryY;
+            break;
+          }
+        }
+        placedLabels.push({ x1: bx1, x2: bx2, y: chosenY });
+
         return `
-          <g class="scatter-pt cursor-pointer" data-sidx="${idx}">
+          <g class="scatter-pt cursor-pointer outline-none" tabindex="0" role="button" aria-label="${escapeHtml(m.displayName)}" data-sidx="${idx}">
             <circle cx="${cx}" cy="${cy}" r="6" fill="${color}" fill-opacity="0.88" stroke="var(--card)" stroke-width="1.5" />
-            <text x="${(Number(cx) + 8).toFixed(1)}" y="${(Number(cy) + 3).toFixed(1)}" fill="var(--muted-foreground)" font-size="9.5" font-family="var(--font-sans)">${escapeHtml(shortLbl)}</text>
+            <text x="${lx.toFixed(1)}" y="${chosenY.toFixed(1)}" text-anchor="${anchor}" fill="var(--muted-foreground)" font-size="9.5" font-family="var(--font-sans)">${escapeHtml(shortLbl)}</text>
           </g>
         `;
       }).join('');
 
       wrapEl.innerHTML = `
-        <svg viewBox="0 0 ${w} ${h}" class="w-full h-[280px] overflow-visible select-none">
+        <svg viewBox="0 0 ${w} ${h}" class="w-full h-auto aspect-[680/280] overflow-visible select-none">
           ${yGrid}
           ${xGrid}
           <line x1="${pad.left}" y1="${pad.top + innerH}" x2="${w - pad.right}" y2="${pad.top + innerH}" stroke="var(--border)" />
@@ -3049,8 +3181,9 @@
       `;
 
       const tip = wrapEl.querySelector('.scatter-tooltip');
+      const hideScatterTip = () => tip && tip.classList.add('hidden');
       wrapEl.querySelectorAll('.scatter-pt').forEach((el) => {
-        el.addEventListener('mouseenter', () => {
+        const showScatterTip = () => {
           const m = pts[Number(el.dataset.sidx)];
           if (!m || !tip) return;
           tip.innerHTML = `
@@ -3060,8 +3193,12 @@
             <div>Latenza media: <span class="font-mono font-semibold text-foreground">${fmtLatencyShort(m.avgLatencyMs)}</span></div>
           `;
           tip.classList.remove('hidden');
-        });
-        el.addEventListener('mouseleave', () => tip && tip.classList.add('hidden'));
+        };
+        el.addEventListener('mouseenter', showScatterTip);
+        el.addEventListener('focus', showScatterTip);
+        el.addEventListener('click', showScatterTip);
+        el.addEventListener('mouseleave', hideScatterTip);
+        el.addEventListener('blur', hideScatterTip);
       });
     }
 
@@ -3071,12 +3208,9 @@
       }
     });
 
-    // Live 60s countdown tick for reset labels + 1s local tick for active cooldowns
+    // Live 1s local tick for active cooldowns (only while Telemetry tab is active)
     setInterval(() => {
-      if (!document.hidden && lastDbPayload?.tokenUsage) renderTokenUsage(lastDbPayload.tokenUsage);
-    }, 60_000);
-    setInterval(() => {
-      if (!document.hidden) tickCooldownCountdowns();
+      if (!document.hidden && activeTab === 'telemetry') tickCooldownCountdowns();
     }, 1000);
 
     // Boot
