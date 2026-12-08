@@ -815,19 +815,28 @@ function computeTokenUsage(db, now, context = {}) {
       }
 
       const hasStatus = reqCols.has('status');
+      const hasCaller = reqCols.has('caller');
+      const hasOutputTokens = reqCols.has('output_tokens');
       const raCols = getTableColumns(db, 'request_attempts');
       const hasAttemptsJoin = reqCols.has('id') && raCols.has('request_id')
         && raCols.has('platform') && raCols.has('model_id')
         && raCols.has('outcome') && raCols.has('duration_ms');
       const latAcc = new Map();
-      const addLatSample = (platform, modelId, sumMs, samples) => {
+      const emptyBucket = () => ({ sumMs: 0, samples: 0, tpsOut: 0, tpsMs: 0 });
+      const addLatSample = (platform, modelId, isTest, sumMs, samples, tpsOut, tpsMs) => {
         if (!platform || !modelId || !(sumMs > 0) || !(samples > 0)) return;
         const k = `${platform}:${modelId}`;
-        const prev = latAcc.get(k) || { sumMs: 0, samples: 0 };
-        prev.sumMs += Number(sumMs);
-        prev.samples += Number(samples);
+        const prev = latAcc.get(k) || { chat: emptyBucket(), test: emptyBucket() };
+        const bucket = Number(isTest) === 1 ? prev.test : prev.chat;
+        bucket.sumMs += Number(sumMs);
+        bucket.samples += Number(samples);
+        if (Number(tpsOut) > 0 && Number(tpsMs) > 0) {
+          bucket.tpsOut += Number(tpsOut);
+          bucket.tpsMs += Number(tpsMs);
+        }
         latAcc.set(k, prev);
       };
+      const isTestExpr = hasCaller ? "CASE WHEN r.caller = 'model-test' THEN 1 ELSE 0 END" : '0';
 
       // 1. Prefer net single-attempt duration_ms from request_attempts for proxied calls
       //    (excludes prior fallback hops, backoff sleeps, and failed attempts).
@@ -835,17 +844,20 @@ function computeTokenUsage(db, now, context = {}) {
         try {
           for (const ar of db.prepare(`
             SELECT a.platform, a.model_id,
+                   ${isTestExpr} AS is_test,
                    SUM(a.duration_ms) AS sum_ms,
-                   COUNT(*) AS samples
+                   COUNT(*) AS samples,
+                   ${hasOutputTokens ? 'SUM(CASE WHEN COALESCE(r.output_tokens, 0) > 0 THEN r.output_tokens ELSE 0 END)' : '0'} AS tps_out,
+                   ${hasOutputTokens ? 'SUM(CASE WHEN COALESCE(r.output_tokens, 0) > 0 THEN a.duration_ms ELSE 0 END)' : '0'} AS tps_ms
             FROM request_attempts a
             JOIN requests r ON r.id = a.request_id
             WHERE datetime(r.created_at) >= datetime('now', '-30 days')
               ${hasStatus ? "AND r.status = 'success'" : ''}
               AND a.outcome IN ('ok', 'committed')
               AND a.duration_ms > 0
-            GROUP BY a.platform, a.model_id
+            GROUP BY a.platform, a.model_id, is_test
           `).all()) {
-            addLatSample(ar.platform, ar.model_id, ar.sum_ms, ar.samples);
+            addLatSample(ar.platform, ar.model_id, ar.is_test, ar.sum_ms, ar.samples, ar.tps_out, ar.tps_ms);
           }
         } catch {}
       }
@@ -865,25 +877,37 @@ function computeTokenUsage(db, now, context = {}) {
         try {
           for (const lr of db.prepare(`
             SELECT r.platform, r.model_id,
+                   ${isTestExpr} AS is_test,
                    SUM(r.latency_ms) AS sum_ms,
-                   COUNT(*) AS samples
+                   COUNT(*) AS samples,
+                   ${hasOutputTokens ? 'SUM(CASE WHEN COALESCE(r.output_tokens, 0) > 0 THEN r.output_tokens ELSE 0 END)' : '0'} AS tps_out,
+                   ${hasOutputTokens ? 'SUM(CASE WHEN COALESCE(r.output_tokens, 0) > 0 THEN r.latency_ms ELSE 0 END)' : '0'} AS tps_ms
             FROM requests r
             WHERE datetime(r.created_at) >= datetime('now', '-30 days')
               ${hasStatus ? "AND r.status = 'success'" : ''}
               AND r.latency_ms > 0
               ${notTracedClause}
-            GROUP BY r.platform, r.model_id
+            GROUP BY r.platform, r.model_id, is_test
           `).all()) {
-            addLatSample(lr.platform, lr.model_id, lr.sum_ms, lr.samples);
+            addLatSample(lr.platform, lr.model_id, lr.is_test, lr.sum_ms, lr.samples, lr.tps_out, lr.tps_ms);
           }
         } catch {}
       }
 
+      // Hierarchical separation: real chat calls first; manual 'model-test' only as fallback when no chat exists.
       for (const [key, acc] of latAcc) {
-        if (acc.samples > 0 && acc.sumMs > 0) {
+        const useChat = acc.chat.samples > 0;
+        const primary = useChat ? acc.chat : acc.test;
+        if (primary.samples > 0 && primary.sumMs > 0) {
+          const tpsRaw = primary.tpsMs > 0 && primary.tpsOut > 0 ? (primary.tpsOut / (primary.tpsMs / 1000)) : null;
+          const avgTokensPerSec = tpsRaw != null ? (tpsRaw >= 10 ? Math.round(tpsRaw) : Math.round(tpsRaw * 10) / 10) : null;
           latencyByModel.set(key, {
-            avgLatencyMs: Math.round(acc.sumMs / acc.samples),
-            latencySamples: acc.samples,
+            avgLatencyMs: Math.round(primary.sumMs / primary.samples),
+            latencySamples: primary.samples,
+            latencySource: useChat ? 'chat' : 'test',
+            avgTokensPerSec,
+            testSamples: acc.test.samples,
+            testLatencyMs: acc.test.samples > 0 && acc.test.sumMs > 0 ? Math.round(acc.test.sumMs / acc.test.samples) : null,
           });
         }
       }
@@ -1038,6 +1062,10 @@ function computeTokenUsage(db, now, context = {}) {
       supportsTools: Boolean(m.supports_tools),
       avgLatencyMs: latInfo ? latInfo.avgLatencyMs : null,
       latencySamples: latInfo ? latInfo.latencySamples : 0,
+      latencySource: latInfo ? latInfo.latencySource : null,
+      avgTokensPerSec: latInfo ? latInfo.avgTokensPerSec : null,
+      testSamples: latInfo ? latInfo.testSamples : 0,
+      testLatencyMs: latInfo ? latInfo.testLatencyMs : null,
       errorsMonthly,
       hasKey: keys > 0,
       budget: resolvedBudget,
@@ -2393,6 +2421,10 @@ function matchModelsWithBenchmarks(dbModels, snapshot) {
       accessibility: matched?.accessibility || null,
       avgLatencyMs: m.avgLatencyMs ?? null,
       latencySamples: m.latencySamples ?? 0,
+      latencySource: m.latencySource ?? null,
+      avgTokensPerSec: m.avgTokensPerSec ?? null,
+      testSamples: m.testSamples ?? 0,
+      testLatencyMs: m.testLatencyMs ?? null,
       errorsMonthly: Array.isArray(m.errorsMonthly) ? m.errorsMonthly : [],
       matched: Boolean(matched),
       scoreSource: matched?.scoreSource || {},

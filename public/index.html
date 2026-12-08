@@ -2977,6 +2977,19 @@
       }
     }
 
+    function formatLatencyMeta(m) {
+      const samples = Number(m?.latencySamples || 0);
+      const isTestOnly = m?.latencySource === 'test';
+      const sourceShort = samples > 0
+        ? (isTestOnly ? `${samples} test (30g · solo test)` : `${samples} chat (30g)`)
+        : '0 campioni (30g)';
+      const tpsText = m?.avgTokensPerSec != null ? ` · ~${m.avgTokensPerSec} tok/s` : '';
+      const testAside = (!isTestOnly && Number(m?.testSamples || 0) > 0 && m?.testLatencyMs != null)
+        ? `${m.testSamples} test manuali separati (${fmtLatencyShort(m.testLatencyMs)})`
+        : '';
+      return { samples, isTestOnly, sourceShort, tpsText, testAside };
+    }
+
     function renderBenchmarkTable(sortedModels, activeCat) {
       const theadEl = document.getElementById('bench-thead');
       const tbodyEl = document.getElementById('bench-tbody');
@@ -3035,9 +3048,13 @@
           return `<td class="${tdCls} cursor-help" title="${escapeHtml(tip)}">${fmtScore(v)}</td>`;
         }).join('');
 
+        const latMeta = formatLatencyMeta(m);
         const latTip = m.latencySamples > 0
-          ? `Media ultimi 30g su ${m.latencySamples} richieste`
-          : 'Nessuna richiesta registrata negli ultimi 30 giorni';
+          ? `Media ultimi 30g: ${latMeta.sourceShort}${latMeta.tpsText}${latMeta.testAside ? ' · ' + latMeta.testAside : ''}`
+          : 'Nessuna richiesta riuscita registrata negli ultimi 30 giorni';
+        const latCell = m.avgLatencyMs != null
+          ? `${fmtLatencyShort(m.avgLatencyMs)}${latMeta.isTestOnly ? '<span class="ml-1 rounded border px-1 py-0.2 text-[9px] text-muted-foreground">test</span>' : ''}`
+          : 'N/D';
 
         return `
           <tr class="hover:bg-muted/40 transition-colors">
@@ -3058,7 +3075,7 @@
             </td>
             ${scoreCells}
             <td class="py-2.5 pl-2 pr-4 text-right font-mono ${m.avgLatencyMs != null ? 'text-foreground' : 'text-muted-foreground/50'}" title="${escapeHtml(latTip)}">
-              ${m.avgLatencyMs != null ? fmtLatencyShort(m.avgLatencyMs) : 'N/D'}
+              ${latCell}
             </td>
           </tr>
         `;
@@ -3186,6 +3203,7 @@
         const showScatterTip = () => {
           const m = pts[Number(el.dataset.sidx)];
           if (!m || !tip) return;
+          const latMeta = formatLatencyMeta(m);
           const errs = Array.isArray(m.errorsMonthly) ? m.errorsMonthly.filter((e) => Number(e.count) > 0) : [];
           const errorsHtml = errs.length > 0
             ? `<div class="mt-1.5 pt-1.5 border-t border-border/60 text-rose-700 dark:text-rose-400">
@@ -3197,9 +3215,10 @@
             : '';
           tip.innerHTML = `
             <div class="font-medium text-foreground">${escapeHtml(m.displayName)}</div>
-            <div class="text-[10px] font-mono text-muted-foreground mb-1">${escapeHtml(shortProviderName(m.platform))} · ${m.latencySamples} req (30g)</div>
+            <div class="text-[10px] font-mono text-muted-foreground mb-1">${escapeHtml(shortProviderName(m.platform))} · ${escapeHtml(latMeta.sourceShort)}</div>
             <div>${escapeHtml(meta.label)}: <span class="font-mono font-semibold text-foreground">${fmtScore(m.scores[activeCat])}</span></div>
-            <div>Latenza media: <span class="font-mono font-semibold text-foreground">${fmtLatencyShort(m.avgLatencyMs)}</span></div>
+            <div>Latenza media: <span class="font-mono font-semibold text-foreground">${fmtLatencyShort(m.avgLatencyMs)}${escapeHtml(latMeta.tpsText)}</span></div>
+            ${latMeta.testAside ? `<div class="text-[10px] text-muted-foreground mt-0.5">${escapeHtml(latMeta.testAside)}</div>` : ''}
             ${errorsHtml}
           `;
           tip.classList.remove('hidden');
