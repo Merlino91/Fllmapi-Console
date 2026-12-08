@@ -854,9 +854,15 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 id="bench-scatter-title" class="text-sm font-medium">Qualità vs Latenza Media Reale</h2>
-              <p class="text-[11px] text-muted-foreground mt-0.5">Asse Y: punteggio nella categoria attiva · Asse X: latenza media totale registrata negli ultimi 30 giorni</p>
+              <p class="text-[11px] text-muted-foreground mt-0.5">Asse Y: punteggio nella categoria attiva · Asse X: latenza media netta negli ultimi 30 giorni</p>
             </div>
-            <span id="bench-scatter-meta" class="text-[11px] font-mono text-muted-foreground tabular-nums"></span>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <span id="bench-scatter-meta" class="text-[11px] font-mono text-muted-foreground tabular-nums"></span>
+              <div class="inline-flex gap-0.5 rounded-xl border p-0.5 bg-background/60" role="group" aria-label="Scala asse latenza">
+                <button type="button" aria-pressed="true" class="scatter-scale-btn rounded-lg px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-scale="log" onclick="setScatterScale('log')">Log</button>
+                <button type="button" aria-pressed="false" class="scatter-scale-btn rounded-lg px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-scale="linear" onclick="setScatterScale('linear')">Lineare</button>
+              </div>
+            </div>
           </div>
           <div id="bench-scatter-wrap" class="relative">
             <p class="text-sm text-muted-foreground text-center py-12">In attesa di dati latenza...</p>
@@ -949,6 +955,8 @@
     let lastDbPayload = null;
     let benchScope = localStorage.getItem('fllm_console_bench_scope') || 'all';
     if (!['all', 'chain'].includes(benchScope)) benchScope = 'all';
+    let scatterScale = localStorage.getItem('fllm_console_scatter_scale') || 'log';
+    if (!['log', 'linear'].includes(scatterScale)) scatterScale = 'log';
     let benchCategory = localStorage.getItem('fllm_console_bench_cat') || 'freellmapi';
     const BENCH_CAT_META = {
       freellmapi: { label: 'Intelligenza FreeLLMAPI', desc: 'Rank interno FreeLLMAPI (size_label + intelligence_rank, scala 0–100%)' },
@@ -2741,6 +2749,20 @@
         btn.className = 'bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
       });
+      document.querySelectorAll('.scatter-scale-btn').forEach((btn) => {
+        const active = btn.dataset.scale === scatterScale;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = 'scatter-scale-btn rounded-lg px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ' +
+          (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
+      });
+    }
+
+    function setScatterScale(scale) {
+      if (!['log', 'linear'].includes(scale)) scale = 'log';
+      scatterScale = scale;
+      localStorage.setItem('fllm_console_scatter_scale', scale);
+      updateBenchControlsUi();
+      if (lastBenchPayload) renderBenchmarks();
     }
 
     function setBenchScope(scope) {
@@ -3107,13 +3129,48 @@
       const innerW = w - pad.left - pad.right;
       const innerH = h - pad.top - pad.bottom;
 
-      const maxLat = Math.max(500, ...pts.map((m) => Number(m.avgLatencyMs))) * 1.1;
+      const rawMinLat = Math.min(...pts.map((m) => Number(m.avgLatencyMs)));
+      const rawMaxLat = Math.max(...pts.map((m) => Number(m.avgLatencyMs)));
       const minScore = Math.max(0, Math.floor(Math.min(...pts.map((m) => Number(m.scores[activeCat]))) / 10) * 10 - 5);
       const maxScore = Math.min(100, Math.ceil(Math.max(...pts.map((m) => Number(m.scores[activeCat]))) / 10) * 10 + 5);
       const ySpan = Math.max(10, maxScore - minScore);
 
-      const xPos = (lat) => pad.left + (lat / maxLat) * innerW;
+      let xPos, xTicks;
+      if (scatterScale === 'log') {
+        const LOG_CANDIDATES = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 30000, 60000, 120000, 300000];
+        let minLogMs = [...LOG_CANDIDATES].reverse().find((v) => v <= rawMinLat * 0.85) ?? Math.max(10, Math.floor(rawMinLat * 0.7));
+        let maxLogMs = LOG_CANDIDATES.find((v) => v >= rawMaxLat * 1.1) ?? Math.ceil(rawMaxLat * 1.2);
+        if (maxLogMs <= minLogMs) maxLogMs = minLogMs * 10;
+        const minLog = Math.log10(minLogMs);
+        const logSpan = Math.log10(maxLogMs) - minLog;
+        xPos = (lat) => {
+          const clamped = Math.max(minLogMs, Math.min(maxLogMs, Number(lat)));
+          return pad.left + ((Math.log10(clamped) - minLog) / logSpan) * innerW;
+        };
+        const rawTicks = LOG_CANDIDATES.filter((v) => v >= minLogMs && v <= maxLogMs);
+        if (rawTicks[0] !== minLogMs) rawTicks.unshift(minLogMs);
+        if (rawTicks[rawTicks.length - 1] !== maxLogMs) rawTicks.push(maxLogMs);
+        xTicks = [];
+        for (let i = 0; i < rawTicks.length; i++) {
+          const tx = xPos(rawTicks[i]);
+          const isEdge = i === rawTicks.length - 1;
+          if (xTicks.length === 0 || tx - xPos(xTicks[xTicks.length - 1]) >= 42) {
+            xTicks.push(rawTicks[i]);
+          } else if (isEdge && xTicks.length > 1) {
+            xTicks[xTicks.length - 1] = rawTicks[i];
+          }
+        }
+      } else {
+        const maxLat = Math.max(500, rawMaxLat) * 1.1;
+        xPos = (lat) => pad.left + (Number(lat) / maxLat) * innerW;
+        xTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => Math.round(maxLat * t));
+      }
       const yPos = (sc) => pad.top + innerH - ((sc - minScore) / ySpan) * innerH;
+      const fmtAxisLat = (ms) => {
+        if (ms <= 0) return '0s';
+        if (ms >= 1000) return Number.isInteger(ms / 1000) ? `${ms / 1000}s` : `${(ms / 1000).toFixed(1)}s`;
+        return `${Math.round(ms)}ms`;
+      };
 
       // Grid lines
       const ySteps = [0, 0.25, 0.5, 0.75, 1];
@@ -3126,13 +3183,11 @@
         `;
       }).join('');
 
-      const xSteps = [0, 0.25, 0.5, 0.75, 1];
-      const xGrid = xSteps.map((t) => {
-        const lat = Math.round(maxLat * t);
+      const xGrid = xTicks.map((lat) => {
         const x = xPos(lat).toFixed(1);
         return `
           <line x1="${x}" y1="${pad.top}" x2="${x}" y2="${pad.top + innerH}" stroke="var(--border)" stroke-dasharray="2 4" />
-          <text x="${x}" y="${pad.top + innerH + 16}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="var(--font-mono)">${fmtLatencyShort(lat)}</text>
+          <text x="${x}" y="${pad.top + innerH + 16}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10" font-family="var(--font-mono)">${fmtAxisLat(lat)}</text>
         `;
       }).join('');
 
@@ -3192,7 +3247,7 @@
           <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + innerH}" stroke="var(--border)" />
           ${guideSvg}
           ${dotsSvg}
-          <text x="${pad.left + innerW / 2}" y="${h - 4}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Tempo medio di risposta (più a sinistra = più veloce)</text>
+          <text x="${pad.left + innerW / 2}" y="${h - 4}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Tempo medio di risposta (${scatterScale === 'log' ? 'scala log' : 'scala lineare'} · più a sinistra = più veloce)</text>
         </svg>
         <div class="scatter-tooltip hidden absolute top-3 right-3 rounded-xl border bg-popover px-3 py-2 text-[11px] shadow-md pointer-events-none tabular-nums max-w-xs"></div>
       `;
