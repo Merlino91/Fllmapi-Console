@@ -790,6 +790,7 @@ function computeTokenUsage(db, now, context = {}) {
   const weeklyReqByModel = new Map();
   const weeklyTokByModel = new Map();
   const latencyByModel = new Map();
+  const errorsByModel = new Map();
   try {
     const reqCols = getTableColumns(db, 'requests');
     if (reqCols.has('platform') && reqCols.has('model_id') && reqCols.has('created_at')) {
@@ -812,32 +813,113 @@ function computeTokenUsage(db, now, context = {}) {
           weeklyTokByModel.set(`${w.platform}:${w.model_id}`, toks);
         }
       }
-      if (reqCols.has('latency_ms')) {
-        const okAvgExpr = reqCols.has('status')
-          ? "AVG(CASE WHEN status = 'success' AND latency_ms > 0 THEN latency_ms END)"
-          : 'NULL';
-        const okCntExpr = reqCols.has('status')
-          ? "COUNT(CASE WHEN status = 'success' AND latency_ms > 0 THEN 1 END)"
-          : 'COUNT(CASE WHEN latency_ms > 0 THEN 1 END)';
-        for (const lr of db.prepare(`
-          SELECT platform, model_id,
-                 ${okCntExpr} AS ok_samples,
-                 COUNT(CASE WHEN latency_ms > 0 THEN 1 END) AS total_samples,
-                 ${okAvgExpr} AS ok_avg_ms,
-                 AVG(NULLIF(latency_ms, 0)) AS all_avg_ms
-          FROM requests
-          WHERE datetime(created_at) >= datetime('now', '-30 days')
-          GROUP BY platform, model_id
-        `).all()) {
-          const avg = lr.ok_avg_ms != null ? lr.ok_avg_ms : lr.all_avg_ms;
-          const samples = lr.ok_avg_ms != null ? Number(lr.ok_samples ?? 0) : Number(lr.total_samples ?? 0);
-          if (lr.model_id && avg != null && Number(avg) > 0 && samples > 0) {
-            latencyByModel.set(`${lr.platform}:${lr.model_id}`, {
-              avgLatencyMs: Math.round(Number(avg)),
-              latencySamples: samples,
-            });
+
+      const hasStatus = reqCols.has('status');
+      const raCols = getTableColumns(db, 'request_attempts');
+      const hasAttemptsJoin = reqCols.has('id') && raCols.has('request_id')
+        && raCols.has('platform') && raCols.has('model_id')
+        && raCols.has('outcome') && raCols.has('duration_ms');
+      const latAcc = new Map();
+      const addLatSample = (platform, modelId, sumMs, samples) => {
+        if (!platform || !modelId || !(sumMs > 0) || !(samples > 0)) return;
+        const k = `${platform}:${modelId}`;
+        const prev = latAcc.get(k) || { sumMs: 0, samples: 0 };
+        prev.sumMs += Number(sumMs);
+        prev.samples += Number(samples);
+        latAcc.set(k, prev);
+      };
+
+      // 1. Prefer net single-attempt duration_ms from request_attempts for proxied calls
+      //    (excludes prior fallback hops, backoff sleeps, and failed attempts).
+      if (hasAttemptsJoin) {
+        try {
+          for (const ar of db.prepare(`
+            SELECT a.platform, a.model_id,
+                   SUM(a.duration_ms) AS sum_ms,
+                   COUNT(*) AS samples
+            FROM request_attempts a
+            JOIN requests r ON r.id = a.request_id
+            WHERE datetime(r.created_at) >= datetime('now', '-30 days')
+              ${hasStatus ? "AND r.status = 'success'" : ''}
+              AND a.outcome IN ('ok', 'committed')
+              AND a.duration_ms > 0
+            GROUP BY a.platform, a.model_id
+          `).all()) {
+            addLatSample(ar.platform, ar.model_id, ar.sum_ms, ar.samples);
           }
+        } catch {}
+      }
+
+      // 2. Include successful direct requests not traced in request_attempts (e.g. manual 'model-test'
+      //    probes or custom endpoint checks), strictly excluding failed requests (status != 'success').
+      if (reqCols.has('latency_ms')) {
+        const ptrExpr = reqCols.has('attempts_request_id') ? 'COALESCE(r.attempts_request_id, r.id)' : 'r.id';
+        const notTracedClause = hasAttemptsJoin
+          ? `AND NOT EXISTS (
+               SELECT 1 FROM request_attempts a
+               WHERE a.request_id = ${ptrExpr}
+                 AND a.outcome IN ('ok', 'committed')
+                 AND a.duration_ms > 0
+             )`
+          : '';
+        try {
+          for (const lr of db.prepare(`
+            SELECT r.platform, r.model_id,
+                   SUM(r.latency_ms) AS sum_ms,
+                   COUNT(*) AS samples
+            FROM requests r
+            WHERE datetime(r.created_at) >= datetime('now', '-30 days')
+              ${hasStatus ? "AND r.status = 'success'" : ''}
+              AND r.latency_ms > 0
+              ${notTracedClause}
+            GROUP BY r.platform, r.model_id
+          `).all()) {
+            addLatSample(lr.platform, lr.model_id, lr.sum_ms, lr.samples);
+          }
+        } catch {}
+      }
+
+      for (const [key, acc] of latAcc) {
+        if (acc.samples > 0 && acc.sumMs > 0) {
+          latencyByModel.set(key, {
+            avgLatencyMs: Math.round(acc.sumMs / acc.samples),
+            latencySamples: acc.samples,
+          });
         }
+      }
+
+      // 3. Monthly error counts per model grouped with FreeLLMAPI analytics.ts categories (only when > 0).
+      if (hasStatus) {
+        const errExpr = reqCols.has('error')
+          ? `CASE
+               WHEN lower(COALESCE(error, '')) LIKE '%429%' OR lower(COALESCE(error, '')) LIKE '%rate limit%' OR lower(COALESCE(error, '')) LIKE '%too many%' OR lower(COALESCE(error, '')) LIKE '%quota%' THEN 'Rate Limited (429)'
+               WHEN lower(COALESCE(error, '')) LIKE '%401%' OR lower(COALESCE(error, '')) LIKE '%unauthorized%' OR lower(COALESCE(error, '')) LIKE '%invalid api key%' OR lower(COALESCE(error, '')) LIKE '%invalid_api_key%' OR lower(COALESCE(error, '')) LIKE '%incorrect api key%' THEN 'Auth Error (401)'
+               WHEN lower(COALESCE(error, '')) LIKE '%403%' OR lower(COALESCE(error, '')) LIKE '%forbidden%' THEN 'Forbidden (403)'
+               WHEN lower(COALESCE(error, '')) LIKE '%404%' OR lower(COALESCE(error, '')) LIKE '%not found%' THEN 'Not Found (404)'
+               WHEN lower(COALESCE(error, '')) LIKE '%timeout%' OR lower(COALESCE(error, '')) LIKE '%timed out%' OR lower(COALESCE(error, '')) LIKE '%etimedout%' OR lower(COALESCE(error, '')) LIKE '%econnrefused%' THEN 'Timeout/Connection'
+               WHEN lower(COALESCE(error, '')) LIKE '%500%' OR lower(COALESCE(error, '')) LIKE '%internal server%' THEN 'Server Error (500)'
+               WHEN lower(COALESCE(error, '')) LIKE '%503%' OR lower(COALESCE(error, '')) LIKE '%unavailable%' THEN 'Unavailable (503)'
+               ELSE 'Other'
+             END`
+          : "'Other'";
+        try {
+          for (const er of db.prepare(`
+            SELECT platform, model_id,
+                   ${errExpr} AS error_category,
+                   COUNT(*) AS cnt
+            FROM requests
+            WHERE status = 'error'
+              AND datetime(created_at) >= datetime('now', '-30 days')
+            GROUP BY platform, model_id, error_category
+            ORDER BY cnt DESC, error_category ASC
+          `).all()) {
+            const cnt = Number(er.cnt ?? 0);
+            if (!er.platform || !er.model_id || cnt <= 0) continue;
+            const k = `${er.platform}:${er.model_id}`;
+            if (!errorsByModel.has(k)) errorsByModel.set(k, []);
+            errorsByModel.get(k).push({ category: er.error_category, count: cnt });
+          }
+        } catch {}
       }
     }
   } catch {}
@@ -940,6 +1022,7 @@ function computeTokenUsage(db, now, context = {}) {
         : 100;
     }
     const latInfo = latencyByModel.get(`${m.platform}:${m.model_id}`) || null;
+    const errorsMonthly = errorsByModel.get(`${m.platform}:${m.model_id}`) || [];
 
     return {
       modelDbId: m.model_db_id,
@@ -955,6 +1038,7 @@ function computeTokenUsage(db, now, context = {}) {
       supportsTools: Boolean(m.supports_tools),
       avgLatencyMs: latInfo ? latInfo.avgLatencyMs : null,
       latencySamples: latInfo ? latInfo.latencySamples : 0,
+      errorsMonthly,
       hasKey: keys > 0,
       budget: resolvedBudget,
       monthlyRemaining,
@@ -2309,6 +2393,7 @@ function matchModelsWithBenchmarks(dbModels, snapshot) {
       accessibility: matched?.accessibility || null,
       avgLatencyMs: m.avgLatencyMs ?? null,
       latencySamples: m.latencySamples ?? 0,
+      errorsMonthly: Array.isArray(m.errorsMonthly) ? m.errorsMonthly : [],
       matched: Boolean(matched),
       scoreSource: matched?.scoreSource || {},
       scoreTooltip,
