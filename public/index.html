@@ -805,13 +805,13 @@
           </div>
 
           <div class="flex flex-wrap items-center gap-1 rounded-xl border p-1 bg-background/60" role="tablist" aria-label="Categoria benchmark">
-            <button type="button" role="tab" aria-selected="true" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-cat="freellmapi" onclick="setBenchCategory('freellmapi')">Intelligenza FreeLLMAPI</button>
-            <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="global" onclick="setBenchCategory('global')">Globale</button>
+            <button type="button" role="tab" aria-selected="true" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer bg-foreground text-background font-medium" data-cat="global" onclick="setBenchCategory('global')">Globale</button>
             <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="agentic" onclick="setBenchCategory('agentic')">Agentic</button>
             <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="coding" onclick="setBenchCategory('coding')">Coding</button>
             <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="reasoning" onclick="setBenchCategory('reasoning')">Reasoning</button>
             <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="knowledge" onclick="setBenchCategory('knowledge')">Knowledge</button>
             <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="multimodal" onclick="setBenchCategory('multimodal')">Multimodal</button>
+            <button type="button" role="tab" aria-selected="false" class="bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-cat="freellmapi" onclick="setBenchCategory('freellmapi')">Intelligenza FreeLLMAPI</button>
           </div>
         </div>
 
@@ -957,17 +957,17 @@
     if (!['all', 'chain'].includes(benchScope)) benchScope = 'all';
     let scatterScale = localStorage.getItem('fllm_console_scatter_scale') || 'log';
     if (!['log', 'linear'].includes(scatterScale)) scatterScale = 'log';
-    let benchCategory = localStorage.getItem('fllm_console_bench_cat') || 'freellmapi';
+    let benchCategory = localStorage.getItem('fllm_console_bench_cat') || 'global';
     const BENCH_CAT_META = {
-      freellmapi: { label: 'Intelligenza FreeLLMAPI', desc: 'Rank interno FreeLLMAPI (size_label + intelligence_rank, scala 0–100%)' },
       global: { label: 'Globale', desc: 'Sintesi calibrata LLM Stats General + Epoch AI ECI (0–100%)' },
       agentic: { label: 'Agentic', desc: 'Agenti, Tool-Use, Terminal-Bench & OSWorld (0–100%)' },
       coding: { label: 'Coding', desc: 'Generazione codice, SWE-bench & Aider Polyglot (0–100%)' },
       reasoning: { label: 'Reasoning', desc: 'Ragionamento logico, GPQA Diamond, HLE & Math (0–100%)' },
       knowledge: { label: 'Knowledge', desc: 'MMLU, SimpleQA & conoscenza fattuale (0–100%)' },
       multimodal: { label: 'Multimodal', desc: 'Visione, MMMU / MMMU-Pro & Video-MME (0–100%)' },
+      freellmapi: { label: 'Intelligenza FreeLLMAPI', desc: 'Rank interno FreeLLMAPI (size_label + intelligence_rank, scala 0–100%)' },
     };
-    if (!BENCH_CAT_META[benchCategory]) benchCategory = 'freellmapi';
+    if (!BENCH_CAT_META[benchCategory]) benchCategory = 'global';
     let lastBenchPayload = null;
     let benchFetchInFlight = false;
     let dynamicMakerBrands = {};
@@ -2774,7 +2774,7 @@
     }
 
     function setBenchCategory(cat) {
-      if (!BENCH_CAT_META[cat]) cat = 'freellmapi';
+      if (!BENCH_CAT_META[cat]) cat = 'global';
       benchCategory = cat;
       localStorage.setItem('fllm_console_bench_cat', cat);
       updateBenchControlsUi();
@@ -3023,13 +3023,13 @@
       if (orderPill) orderPill.innerText = `Ordine: ${meta.label}`;
 
       const cols = [
-        { key: 'freellmapi', label: 'FreeLLMAPI' },
         { key: 'global', label: 'Globale' },
         { key: 'agentic', label: 'Agentic' },
         { key: 'coding', label: 'Coding' },
         { key: 'reasoning', label: 'Reasoning' },
         { key: 'knowledge', label: 'Knowledge' },
         { key: 'multimodal', label: 'Multimodal' },
+        { key: 'freellmapi', label: 'FreeLLMAPI' },
       ];
 
       theadEl.innerHTML = `
@@ -3201,7 +3201,6 @@
         guideSvg = `
           <line x1="${xPos(medLat).toFixed(1)}" y1="${pad.top}" x2="${xPos(medLat).toFixed(1)}" y2="${pad.top + innerH}" stroke="var(--muted-foreground)" stroke-opacity="0.35" stroke-dasharray="4 4" />
           <line x1="${pad.left}" y1="${yPos(medSc).toFixed(1)}" x2="${w - pad.right}" y2="${yPos(medSc).toFixed(1)}" stroke="var(--muted-foreground)" stroke-opacity="0.35" stroke-dasharray="4 4" />
-          <text x="${pad.left + 6}" y="${pad.top + 12}" fill="var(--muted-foreground)" font-size="9.5" opacity="0.75">← Più veloce &amp; più capace</text>
         `;
       }
 
