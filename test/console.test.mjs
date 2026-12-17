@@ -1,0 +1,297 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import vm from 'node:vm';
+import { execFileSync, spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SERVER_PATH = path.join(ROOT_DIR, 'server.js');
+const HTML_PATH = path.join(ROOT_DIR, 'public', 'index.html');
+
+// 1. Syntax check server.js
+execFileSync(process.execPath, ['--check', SERVER_PATH], { stdio: 'inherit' });
+console.log('[OK] node --check server.js');
+
+// 2. Extract and syntax-check inline <script>s from public/index.html + UI/A11y invariants
+const html = fs.readFileSync(HTML_PATH, 'utf8');
+const scriptMatches = [...html.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi)];
+assert.equal(scriptMatches.length, 3, 'Expected early FOUC script + Tailwind CDN + main inline script');
+new vm.Script(scriptMatches[0][1], { filename: 'public/index.html:head-theme' });
+new vm.Script(scriptMatches[2][1], { filename: 'public/index.html:main' });
+assert.ok(!/<html[^>]*\bclass="dark"/.test(html), 'Initial <html> should not hardcode class="dark"');
+assert.ok(html.includes('Token Spesi') && html.includes('Residui / TPD'), 'Expected Token Spesi & Residui / TPD columns');
+assert.ok(html.includes('dailyTokenRemaining'), 'Expected 24h stacked bar driven by daily token remaining');
+assert.ok(html.includes('buildMonotonePath') && html.includes('stroke-linecap="round"'), 'Expected monotone spline chart helper');
+assert.ok(html.includes('::-webkit-scrollbar') && html.includes('scrollbar-width: thin'), 'Expected sleek FreeLLMAPI scrollbar styling');
+assert.ok(html.includes("font-feature-settings: 'ss02', 'ss03'") && html.includes('platformColor('), 'Expected Geist Mono features and dynamic platformColor');
+assert.ok(html.includes('parseSqliteUtcMs') && html.includes('formatUtcToLocalTime'), 'Expected UTC timestamp normalization helpers');
+assert.ok(html.includes('selectProviderFilter') && html.includes('toggleChainOnly') && html.includes('toggleModelSort') && html.includes('setAttemptFilter') && html.includes('manualRefresh'), 'Expected interactive filter, sort, and refresh helpers');
+assert.ok(html.includes('Quote & Consumi Settimanali (7d)') && html.includes('weeklyTokUsed'), 'Expected 7d weekly quota view');
+assert.ok(html.includes('id="tab-benchmarks"') && html.includes('renderBenchmarkBarChart') && html.includes('renderBenchmarkTable') && html.includes('renderBenchmarkScatterPlot') && html.includes('MAKER_PATHS'), 'Expected Benchmarks UI components');
+assert.ok(html.includes('role="switch"') && html.includes('aria-selected=') && html.includes('aria-pressed=') && html.includes('aria-sort='), 'Expected ARIA switch/tab/pressed/sort attributes');
+assert.ok(html.includes('aspect-[560/210]') && html.includes('aspect-[680/280]') && html.includes('const padL = 76'), 'Expected responsive SVG aspect ratios and left label padding');
+assert.ok(html.includes('AbortController') && html.includes('fetchSeq') && html.includes('solo chiave') && !html.includes('off catena'), 'Expected AbortController polling guard and unified solo chiave badge');
+assert.ok(html.includes('Errori mensili:') && html.includes('m.errorsMonthly'), 'Expected conditional monthly error breakdown in scatter tooltip');
+assert.ok(html.includes('setScatterScale') && html.includes("scatterScale = localStorage.getItem('fllm_console_scatter_scale') || 'log'") && html.includes('Math.log10'), 'Expected Log | Lineare scatter scale toggle defaulting to log');
+assert.ok(html.includes('setScatterMetric') && html.includes("scatterMetric = localStorage.getItem('fllm_console_scatter_metric') || 'total'") && html.includes('TTFB medio:'), 'Expected Totale | TTFB metric toggle and tooltip');
+assert.ok(html.includes('computeParetoFrontierIndices') && html.includes('frontiera Pareto'), 'Expected subtle Pareto frontier in scatter plot');
+assert.ok(!html.includes('Più veloce &amp; più capace'), 'Expected arrow+label removed from scatter plot');
+assert.ok(html.includes("benchCategory = localStorage.getItem('fllm_console_bench_cat') || 'global'"), 'Expected Globale default category');
+assert.ok(html.includes("const iconFill = hasBrand ? safeThemeBrandHex(dynamicMakerBrands[m.maker]?.hex || color) : color;"), 'Expected fallback bar icon to keep maker brand color');
+const bareLightContrast = html.match(/(?<!dark:)text-(?:amber|emerald)-[34]00/g);
+assert.equal(bareLightContrast, null, `Unexpected bare dark-only text contrast classes: ${bareLightContrast}`);
+console.log('[OK] public/index.html inline JS, A11y, colors, TTFB, Pareto frontier & Benchmarks UI verified');
+
+const srv = await import('file:///' + SERVER_PATH.replace(/\\/g, '/'));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fllmapi-console-test-'));
+
+try {
+  const dbPath = path.join(tmpDir, 'daily_tpd.db');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);
+    CREATE TABLE models (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
+      monthly_token_budget TEXT DEFAULT '', intelligence_rank INTEGER DEFAULT 999, size_label TEXT DEFAULT '',
+      rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
+      endpoint_scope TEXT DEFAULT '', overrides_json TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
+    CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1, last_checked_at TEXT);
+    CREATE TABLE model_monthly_usage (platform TEXT, model_id TEXT, month TEXT, tokens INTEGER);
+    CREATE TABLE rate_limit_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, key_id INTEGER, kind TEXT, tokens INTEGER, created_at_ms INTEGER);
+    CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, ttfb_ms INTEGER, status TEXT DEFAULT 'success', error TEXT, caller TEXT, success INTEGER DEFAULT 1, created_at TEXT);
+    CREATE TABLE request_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, platform TEXT NOT NULL, model_id TEXT NOT NULL, key_ordinal INTEGER NOT NULL DEFAULT 1, outcome TEXT NOT NULL, start_offset_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0);
+  `);
+
+  db.exec(`
+    INSERT INTO api_keys (platform, label, status, enabled, last_checked_at) VALUES
+      ('groq', 'q1', 'healthy', 1, '2026-11-21 11:55:00'),
+      ('cerebras', 'c1', 'healthy', 1, '2026-11-21 11:56:00'),
+      ('sambanova', 's1', 'healthy', 1, '2026-11-21 11:57:00'),
+      ('google', 'g1', 'healthy', 1, '2026-11-21 11:58:00');
+
+    INSERT INTO models (platform, model_id, display_name, monthly_token_budget, intelligence_rank, size_label, rpm_limit, rpd_limit, tpm_limit, tpd_limit, overrides_json, enabled) VALUES
+      ('groq', 'gpt-oss-20b', 'GPT-OSS 20B', '~6M', 10, 'Medium', 30, 14400, 8000, 200000, '{}', 1),
+      ('cerebras', 'qwen-3-coder', 'Qwen3 Coder', '~30M', 5, 'Frontier', 30, NULL, 60000, 1000000, '{}', 1),
+      ('sambanova', 'llama-3.3-70b', 'Llama 3.3 70B', '~6M', 15, 'Large', 20, NULL, NULL, 200000, '{}', 1),
+      ('sambanova', 'qwen-3-32b', 'Qwen 3 32B', '~6M', 16, 'Medium', 20, NULL, NULL, 200000, '{}', 1),
+      ('google', 'gemini-2.5-flash', 'Gemini 2.5 Flash', '~3M', 12, 'Medium', 10, 20, 250000, NULL, '{}', 1),
+      ('google', 'gemini-3.8-flash', 'Gemini 3.8 Flash', 'free tier - recurring provider quota', 4, 'Large', 5, 20, 250000, NULL, '{"rpdLimit":20}', 1);
+
+    INSERT INTO fallback_config (model_db_id, priority, enabled)
+      SELECT id, id * 10, CASE WHEN model_id = 'qwen-3-32b' THEN 0 ELSE 1 END FROM models;
+  `);
+
+  const nov21Ms = Date.UTC(2026, 10, 21, 12, 0, 0);
+  db.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('groq', 'gpt-oss-20b', 1, 'tokens', 50000, ?)`).run(nov21Ms - 10_000);
+  db.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('groq', 'gpt-oss-20b', 1, 'request', 1, ?)`).run(nov21Ms - 10_000);
+  db.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('groq', 'gpt-oss-20b', 1, 'request', 1, ?)`).run(nov21Ms - 5_000);
+  db.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('cerebras', 'qwen-3-coder', 2, 'tokens', 100000, ?)`).run(nov21Ms - 10_000);
+  db.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('sambanova', 'llama-3.3-70b', 3, 'tokens', 25000, ?)`).run(nov21Ms - 10_000);
+
+  // Real chat success with prior failed fallback hop (28420ms total, 420ms net attempt, 180ms ttfb)
+  db.prepare(`INSERT INTO requests (platform, model_id, input_tokens, output_tokens, latency_ms, ttfb_ms, status, error, caller, success, created_at) VALUES ('groq', 'gpt-oss-20b', 12000, 3000, 28420, 180, 'success', NULL, 'http', 1, datetime('now', '-2 days'))`).run();
+  const groqReqId = db.prepare(`SELECT last_insert_rowid() AS id`).get().id;
+  db.prepare(`INSERT INTO request_attempts (request_id, ordinal, platform, model_id, outcome, duration_ms) VALUES (?, 0, 'sambanova', 'llama-3.3-70b', 'rate_limit', 350)`).run(groqReqId);
+  db.prepare(`INSERT INTO request_attempts (request_id, ordinal, platform, model_id, outcome, duration_ms) VALUES (?, 1, 'groq', 'gpt-oss-20b', 'ok', 420)`).run(groqReqId);
+
+  // Manual 'model-test' success + fast error rows (errors must be ignored by BOTH computeTokenUsage AND computeAnalytics latency/TTFB!)
+  db.prepare(`INSERT INTO requests (platform, model_id, input_tokens, output_tokens, latency_ms, ttfb_ms, status, error, caller, success, created_at) VALUES ('groq', 'gpt-oss-20b', 16, 8, 620, 310, 'success', NULL, 'model-test', 1, datetime('now', '-1 days'))`).run();
+  db.prepare(`INSERT INTO requests (platform, model_id, input_tokens, output_tokens, latency_ms, ttfb_ms, status, error, caller, success, created_at) VALUES ('groq', 'gpt-oss-20b', 0, 0, 45, 45, 'error', 'HTTP 429 Too Many Requests', 'http', 0, datetime('now', '-1 hours'))`).run();
+  db.prepare(`INSERT INTO requests (platform, model_id, input_tokens, output_tokens, latency_ms, ttfb_ms, status, error, caller, success, created_at) VALUES ('sambanova', 'llama-3.3-70b', 0, 0, 35, 35, 'error', '404 Not Found', 'model-test', 0, datetime('now', '-1 hours'))`).run();
+  db.prepare(`INSERT INTO requests (platform, model_id, input_tokens, output_tokens, latency_ms, ttfb_ms, status, error, caller, success, created_at) VALUES ('sambanova', 'llama-3.3-70b', 0, 0, 40, 40, 'error', '403 Forbidden', 'http', 0, datetime('now', '-1 hours'))`).run();
+  db.prepare(`INSERT INTO requests (platform, model_id, input_tokens, output_tokens, latency_ms, ttfb_ms, status, error, caller, success, created_at) VALUES ('cerebras', 'qwen-3-coder', 40000, 10000, 310, 120, 'success', NULL, 'http', 1, datetime('now', '-1 days'))`).run();
+  db.prepare(`INSERT INTO requests (platform, model_id, input_tokens, output_tokens, latency_ms, ttfb_ms, status, error, caller, success, created_at) VALUES ('google', 'gemini-2.5-flash', 20, 40, 800, 260, 'success', NULL, 'model-test', 1, datetime('now', '-1 days'))`).run();
+
+  const tu = srv.computeTokenUsage(db, nov21Ms, {
+    activeCooldownsByPlatform: new Map(),
+    totalKeysByPlatform: new Map([['groq', 1], ['cerebras', 1], ['sambanova', 1], ['google', 1]]),
+    healthyKeysByPlatform: new Map([['groq', 1], ['cerebras', 1], ['sambanova', 1], ['google', 1]]),
+  });
+
+  assert.equal(tu.providers[0].platform, 'cerebras');
+  assert.equal(tu.daily.totalDailyTokenBudget, 1_500_000);
+  assert.equal(tu.daily.totalDailyTokenUsedCapped, 175_000);
+  assert.equal(tu.daily.totalDailyTokenRemaining, 1_325_000);
+
+  const groqModel = tu.models.find((m) => m.modelId === 'gpt-oss-20b');
+  assert.equal(groqModel.avgLatencyMs, 420, 'Chat-first net duration_ms ignores manual test & error');
+  assert.equal(groqModel.avgTtfbMs, 180, 'Chat-first TTFB ignores manual test (310ms) & error (45ms)');
+  assert.equal(groqModel.latencySource, 'chat');
+  assert.equal(groqModel.avgTokensPerSec, 7143);
+  assert.deepEqual(groqModel.errorsMonthly, [{ category: 'Rate Limited (429)', count: 1 }]);
+
+  const gemFlash = tu.models.find((m) => m.modelId === 'gemini-2.5-flash');
+  assert.equal(gemFlash.avgLatencyMs, 800);
+  assert.equal(gemFlash.avgTtfbMs, 260);
+  assert.equal(gemFlash.latencySource, 'test');
+
+  const sambaModel = tu.models.find((m) => m.modelId === 'llama-3.3-70b');
+  assert.equal(sambaModel.avgLatencyMs, null);
+  assert.equal(sambaModel.avgTtfbMs, null);
+
+  // Verify computeAnalytics excludes errors from avgLatencyMs and avgTtfbMs!
+  const an = srv.computeAnalytics(db, { range: '7d', tzOffsetMin: 0 });
+  const expectedOkLat = Math.round((28420 + 620 + 310 + 800) / 4);
+  const expectedOkTtfb = Math.round((180 + 310 + 120 + 260) / 4);
+  assert.equal(an.summary.avgLatencyMs, expectedOkLat, 'computeAnalytics summary avgLatencyMs must exclude errors');
+  assert.equal(an.summary.avgTtfbMs, expectedOkTtfb, 'computeAnalytics summary avgTtfbMs must exclude errors');
+  const anSamba = an.byPlatform.find((p) => p.platform === 'sambanova');
+  assert.equal(anSamba.avgLatencyMs, 0, 'Platform with only errors must report 0ms latency instead of error ms');
+  assert.equal(anSamba.avgTtfbMs, null, 'Platform with only errors must report null TTFB');
+  const anGroq = an.byPlatform.find((p) => p.platform === 'groq');
+  assert.equal(anGroq.avgLatencyMs, Math.round((28420 + 620) / 2));
+  assert.equal(anGroq.avgTtfbMs, Math.round((180 + 310) / 2));
+
+  // Grammatical normalization + dynamic vendor lookup + anti-collision tests
+  const mockSnap = srv.buildBenchmarksSnapshot({
+    modelsFull: [
+      { model_id: 'qwen-3-coder', name: 'Qwen3 Coder', organization: 'Qwen', organization_id: 'qwen', swe_bench_verified_score: 0.72 },
+      { model_id: 'gpt-oss-20b', name: 'GPT-OSS 20B', organization: 'OpenAI', organization_id: 'openai', gpqa_score: 0.58 },
+      { model_id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', organization: 'Google', organization_id: 'google', mmmu_score: 0.797 },
+      { model_id: 'nemotron-3.5-lightning-30b-a3b', name: 'Nemotron 3.5 Lightning (30B A3B)', organization: 'NVIDIA', organization_id: 'nvidia', gpqa_score: 0.71 },
+      { model_id: 'command-r-plus-04-2024', name: 'Command R+', organization: 'Cohere', organization_id: 'cohere', mmlu_score: 0.75 },
+      { model_id: 'anchor-a', name: 'Anchor A', organization_id: 'openai' },
+      { model_id: 'anchor-b', name: 'Anchor B', organization_id: 'google' },
+    ],
+    compactIndexes: {
+      general: {
+        models: [
+          { model_id: 'qwen-3-coder', conservative: 48 },
+          { model_id: 'gpt-oss-20b', conservative: 30 },
+          { model_id: 'gemini-2.5-flash', conservative: 40 },
+          { model_id: 'nemotron-3.5-lightning-30b-a3b', conservative: 42 },
+          { model_id: 'anchor-a', conservative: 20 },
+          { model_id: 'anchor-b', conservative: 55 },
+        ],
+      },
+      code: {
+        models: [
+          { model_id: 'qwen-3-coder', conservative: 52 },
+          { model_id: 'gpt-oss-20b', conservative: 24 },
+          { model_id: 'anchor-a', conservative: 18 },
+          { model_id: 'anchor-b', conservative: 44 },
+        ],
+      },
+    },
+    epochCsvMap: {
+      'epoch_capabilities_index/eci_scores.csv': [
+        'Model,Display name,eci,Organization,Accessibility group',
+        'qwen-3-coder,Qwen3 Coder,150,Qwen,Open weights',
+        'gpt-oss-20b,GPT-OSS 20B,125,OpenAI,Open weights',
+        'gemini-2.5-flash,Gemini 2.5 Flash,138,Google,Closed weights',
+        'anchor-a,Anchor A,115,OpenAI,Closed weights',
+        'anchor-b,Anchor B,160,Google,Closed weights',
+        'Llama-3.3-70B-Instruct,Llama 3.3 70B Instruct,132,Meta,Open weights',
+        'granite-4.0-micro,granite-4.0-micro,112,IBM,Open weights',
+      ].join('\n'),
+    },
+  });
+  assert.equal(mockSnap.calibration.global.method, 'ols_anchors', 'OLS calibration active on >=4 anchors');
+
+  const extraCases = [
+    ...tu.models,
+    { platform: 'cloudflare', modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', displayName: 'Llama 3.3 70B fp8-fast (CF)' },
+    { platform: 'ovh', modelId: 'Meta-Llama-3_3-70B-Instruct', displayName: 'Llama 3.3 70B (OVH)' },
+    { platform: 'inferbase', modelId: 'openai-gpt-oss-20b:fp8', displayName: 'GPT-OSS 20B (Inferbase)' },
+    { platform: 'openrouter', modelId: 'nvidia/nemotron-3.5-lightning:free', displayName: 'Nemotron 3.5 Lightning (free)' },
+    { platform: 'cloudflare', modelId: '@cf/ibm-granite/granite-4.0-h-micro', displayName: 'Granite 4.0 H Micro (CF)' },
+    { platform: 'cohere', modelId: 'command-r-08-2024', displayName: 'Command R (08-2024)' },
+    { platform: 'electronhub', modelId: 'llama-3.3-70b-gutenberg', displayName: 'Llama 3.3 70B Gutenberg' },
+    { platform: 'zhipu', modelId: 'zhipu/custom-model', displayName: 'Custom Zhipu' },
+    { platform: 'cohere', modelId: 'c4ai-aya-vision-32b', displayName: 'Aya Vision 32B' },
+  ];
+  const matchedBench = srv.matchModelsWithBenchmarks(extraCases, mockSnap);
+  const byId = (id) => matchedBench.models.find((m) => m.modelId === id);
+  assert.equal(byId('llama-3.3-70b').matched, true);
+  assert.equal(byId('@cf/meta/llama-3.3-70b-instruct-fp8-fast').matched, true);
+  assert.equal(byId('Meta-Llama-3_3-70B-Instruct').matched, true);
+  assert.equal(byId('openai-gpt-oss-20b:fp8').matched, true);
+  assert.equal(byId('nvidia/nemotron-3.5-lightning:free').matched, true);
+  assert.equal(byId('@cf/ibm-granite/granite-4.0-h-micro').matched, true);
+  assert.equal(byId('command-r-08-2024').matched, false, 'Command R+ must never steal Command R match');
+  assert.equal(byId('llama-3.3-70b-gutenberg').matched, false, 'Trailing fine-tune must not inherit base model benchmark');
+  assert.equal(byId('zhipu/custom-model').maker, 'zhipu');
+  assert.equal(byId('c4ai-aya-vision-32b').maker, 'cohere');
+
+  db.close();
+  console.log('[OK] Token usage, analytics error exclusion, TTFB, dynamic normalization & maker detection verified');
+
+  // 4. Live local HTTP integration check
+  const benchCachePath = path.join(tmpDir, 'benchmarks-cache.json');
+  fs.writeFileSync(benchCachePath, JSON.stringify(mockSnap), 'utf8');
+
+  const testPort = 34570;
+  const child = spawn(process.execPath, [SERVER_PATH], {
+    env: {
+      ...process.env,
+      PORT: String(testPort),
+      DB_PATH: dbPath,
+      FALLBACK_CONFIG_PATH: path.join(tmpDir, 'fallback-config.json'),
+      BENCHMARKS_CACHE_PATH: benchCachePath,
+      CONSOLE_PASSWORD: 'test-password-123',
+      SESSION_SECRET: 'test-secret-key',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Server startup timeout')), 5000);
+    child.stdout.on('data', (chunk) => {
+      if (chunk.toString().includes('Server avviato')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error('Server exited prematurely with ' + code));
+    });
+  });
+
+  try {
+    const base = `http://127.0.0.1:${testPort}`;
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@test.local', password: 'test-password-123' }),
+    });
+    const { token } = await loginRes.json();
+
+    const dbRes7d = await fetch(`${base}/api/database?range=7d&tzOffset=60`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(dbRes7d.status, 200);
+    const dbJson7d = await dbRes7d.json();
+    assert.equal(dbJson7d.analytics.summary.avgLatencyMs, expectedOkLat);
+    assert.equal(dbJson7d.analytics.summary.avgTtfbMs, expectedOkTtfb);
+
+    const benchRes = await fetch(`${base}/api/benchmarks`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(benchRes.status, 200);
+    const benchJson = await benchRes.json();
+    assert.equal(benchJson.summary.withKey, 6);
+    assert.equal(benchJson.summary.inChainCount, 5);
+    assert.equal(benchJson.models.find((m) => m.modelId === 'gpt-oss-20b').avgLatencyMs, 420);
+    assert.equal(benchJson.models.find((m) => m.modelId === 'gpt-oss-20b').avgTtfbMs, 180);
+    assert.equal(benchJson.models.find((m) => m.modelId === 'gemini-2.5-flash').avgTtfbMs, 260);
+    console.log('[OK] End-to-end HTTP /api/database and /api/benchmarks verified');
+  } finally {
+    await new Promise((resolve) => {
+      child.once('exit', resolve);
+      child.kill();
+      setTimeout(resolve, 1000);
+    });
+  }
+} catch (err) {
+  console.error('[FAIL]', err);
+  process.exitCode = 1;
+} finally {
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+}

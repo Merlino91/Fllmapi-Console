@@ -6,7 +6,9 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "build:patch": "node build-patch.js"
+    "build:patch": "node build-patch.js",
+    "test": "node test/console.test.mjs",
+    "test:live": "node test/live-benchmarks.test.mjs"
   },
   "keywords": [
     "freellmapi",

@@ -854,10 +854,14 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 id="bench-scatter-title" class="text-sm font-medium">Qualità vs Latenza Media Reale</h2>
-              <p class="text-[11px] text-muted-foreground mt-0.5">Asse Y: punteggio nella categoria attiva · Asse X: latenza media netta negli ultimi 30 giorni</p>
+              <p id="bench-scatter-subtitle" class="text-[11px] text-muted-foreground mt-0.5">Asse Y: punteggio nella categoria attiva · Asse X: latenza media netta negli ultimi 30 giorni</p>
             </div>
             <div class="flex flex-wrap items-center gap-2.5">
               <span id="bench-scatter-meta" class="text-[11px] font-mono text-muted-foreground tabular-nums"></span>
+              <div class="inline-flex gap-0.5 rounded-xl border p-0.5 bg-background/60" role="group" aria-label="Metrica asse latenza">
+                <button type="button" aria-pressed="true" class="scatter-metric-btn rounded-lg px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-metric="total" onclick="setScatterMetric('total')">Totale</button>
+                <button type="button" aria-pressed="false" class="scatter-metric-btn rounded-lg px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-metric="ttfb" onclick="setScatterMetric('ttfb')">TTFB</button>
+              </div>
               <div class="inline-flex gap-0.5 rounded-xl border p-0.5 bg-background/60" role="group" aria-label="Scala asse latenza">
                 <button type="button" aria-pressed="true" class="scatter-scale-btn rounded-lg px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-scale="log" onclick="setScatterScale('log')">Log</button>
                 <button type="button" aria-pressed="false" class="scatter-scale-btn rounded-lg px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-scale="linear" onclick="setScatterScale('linear')">Lineare</button>
@@ -957,6 +961,8 @@
     if (!['all', 'chain'].includes(benchScope)) benchScope = 'all';
     let scatterScale = localStorage.getItem('fllm_console_scatter_scale') || 'log';
     if (!['log', 'linear'].includes(scatterScale)) scatterScale = 'log';
+    let scatterMetric = localStorage.getItem('fllm_console_scatter_metric') || 'total';
+    if (!['total', 'ttfb'].includes(scatterMetric)) scatterMetric = 'total';
     let benchCategory = localStorage.getItem('fllm_console_bench_cat') || 'global';
     const BENCH_CAT_META = {
       global: { label: 'Globale', desc: 'Sintesi calibrata LLM Stats General + Epoch AI ECI (0–100%)' },
@@ -2749,12 +2755,26 @@
         btn.className = 'bench-cat-btn rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
       });
+      document.querySelectorAll('.scatter-metric-btn').forEach((btn) => {
+        const active = btn.dataset.metric === scatterMetric;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = 'scatter-metric-btn rounded-lg px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ' +
+          (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
+      });
       document.querySelectorAll('.scatter-scale-btn').forEach((btn) => {
         const active = btn.dataset.scale === scatterScale;
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         btn.className = 'scatter-scale-btn rounded-lg px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ' +
           (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
       });
+    }
+
+    function setScatterMetric(metric) {
+      if (!['total', 'ttfb'].includes(metric)) metric = 'total';
+      scatterMetric = metric;
+      localStorage.setItem('fllm_console_scatter_metric', metric);
+      updateBenchControlsUi();
+      if (lastBenchPayload) renderBenchmarks();
     }
 
     function setScatterScale(scale) {
@@ -2809,9 +2829,12 @@
     }
 
     function renderMakerIconInline(maker, platform, titleText = '') {
+      const brandBase = makerColor(maker, platform);
       const hasBrand = Boolean(maker && (dynamicMakerBrands[maker]?.path || MAKER_PATHS[maker]));
       const pathD = escapeHtml(makerSvgPath(maker));
-      const color = hasBrand ? safeThemeBrandHex(dynamicMakerBrands[maker]?.hex || PLATFORM_COLORS[maker] || (maker === 'baidu' ? PLATFORM_COLORS.qianfan : '') || makerColor(maker, platform)) : 'var(--muted-foreground)';
+      const color = hasBrand
+        ? safeThemeBrandHex(dynamicMakerBrands[maker]?.hex || PLATFORM_COLORS[maker] || (maker === 'baidu' ? PLATFORM_COLORS.qianfan : '') || brandBase)
+        : brandBase;
       const titleAttr = titleText ? ` title="${escapeHtml(titleText)}"` : '';
       return `<span class="inline-flex shrink-0 items-center justify-center"${titleAttr}><svg viewBox="0 0 24 24" class="size-3.5" fill="${color}" aria-hidden="true"><path d="${pathD}"/></svg></span>`;
     }
@@ -2962,8 +2985,8 @@
         const label = m.displayName.length > 21 ? m.displayName.slice(0, 19) + '…' : m.displayName;
         const hasBrand = Boolean(m.maker && (dynamicMakerBrands[m.maker]?.path || MAKER_PATHS[m.maker]));
         const pathD = escapeHtml(makerSvgPath(m.maker));
-        const iconFill = hasBrand ? safeThemeBrandHex(dynamicMakerBrands[m.maker]?.hex || color) : 'var(--muted-foreground)';
-        const tip = `${m.displayName} (${shortProviderName(m.platform)}) · ${meta.label}: ${fmtScore(val)}${m.scoreTooltip?.[cat] ? '\n' + m.scoreTooltip[cat] : ''}${m.avgLatencyMs != null ? '\nLatenza media: ' + fmtLatencyShort(m.avgLatencyMs) : ''}`;
+        const iconFill = hasBrand ? safeThemeBrandHex(dynamicMakerBrands[m.maker]?.hex || color) : color;
+        const tip = `${m.displayName} (${shortProviderName(m.platform)}) · ${meta.label}: ${fmtScore(val)}${m.scoreTooltip?.[cat] ? '\n' + m.scoreTooltip[cat] : ''}${m.avgLatencyMs != null ? '\nLatenza media: ' + fmtLatencyShort(m.avgLatencyMs) : ''}${m.avgTtfbMs != null ? ' · TTFB: ' + fmtLatencyShort(m.avgTtfbMs) : ''}`;
         const pctLabel = Math.round(val) + '%';
 
         // Vertical bar with rounded top corners matching Artificial Analysis style
@@ -3006,10 +3029,11 @@
         ? (isTestOnly ? `${samples} test (30g · solo test)` : `${samples} chat (30g)`)
         : '0 campioni (30g)';
       const tpsText = m?.avgTokensPerSec != null ? ` · ~${m.avgTokensPerSec} tok/s` : '';
+      const ttfbText = m?.avgTtfbMs != null ? ` · TTFB ${fmtLatencyShort(m.avgTtfbMs)}` : '';
       const testAside = (!isTestOnly && Number(m?.testSamples || 0) > 0 && m?.testLatencyMs != null)
         ? `${m.testSamples} test manuali separati (${fmtLatencyShort(m.testLatencyMs)})`
         : '';
-      return { samples, isTestOnly, sourceShort, tpsText, testAside };
+      return { samples, isTestOnly, sourceShort, tpsText, ttfbText, testAside };
     }
 
     function renderBenchmarkTable(sortedModels, activeCat) {
@@ -3072,7 +3096,7 @@
 
         const latMeta = formatLatencyMeta(m);
         const latTip = m.latencySamples > 0
-          ? `Media ultimi 30g: ${latMeta.sourceShort}${latMeta.tpsText}${latMeta.testAside ? ' · ' + latMeta.testAside : ''}`
+          ? `Media ultimi 30g: ${latMeta.sourceShort}${latMeta.tpsText}${latMeta.ttfbText}${latMeta.testAside ? ' · ' + latMeta.testAside : ''}`
           : 'Nessuna richiesta riuscita registrata negli ultimi 30 giorni';
         const latCell = m.avgLatencyMs != null
           ? `${fmtLatencyShort(m.avgLatencyMs)}${latMeta.isTestOnly ? '<span class="ml-1 rounded border px-1 py-0.2 text-[9px] text-muted-foreground">test</span>' : ''}`
@@ -3104,23 +3128,54 @@
       }).join('');
     }
 
+    function computeParetoFrontierIndices(pts, xValOf, activeCat) {
+      const ordered = pts.map((m, idx) => ({
+        idx,
+        x: Number(xValOf(m)),
+        y: Number(m.scores[activeCat]),
+      })).sort((a, b) => (a.x - b.x) || (b.y - a.y));
+      const frontier = [];
+      let bestY = -Infinity;
+      let lastBestX = -Infinity;
+      for (const p of ordered) {
+        if (p.y > bestY || (p.y === bestY && p.x === lastBestX)) {
+          frontier.push(p.idx);
+          bestY = p.y;
+          lastBestX = p.x;
+        }
+      }
+      return frontier;
+    }
+
     function renderBenchmarkScatterPlot(sortedModels, activeCat) {
       const titleEl = document.getElementById('bench-scatter-title');
+      const subEl = document.getElementById('bench-scatter-subtitle');
       const metaEl = document.getElementById('bench-scatter-meta');
       const wrapEl = document.getElementById('bench-scatter-wrap');
       const meta = BENCH_CAT_META[activeCat] || BENCH_CAT_META.freellmapi;
+      const isTtfb = scatterMetric === 'ttfb';
+      const xValOf = (m) => (isTtfb ? m.avgTtfbMs : m.avgLatencyMs);
 
-      if (titleEl) titleEl.innerText = `${meta.label} vs Latenza Media Reale`;
+      if (titleEl) titleEl.innerText = isTtfb ? `${meta.label} vs TTFB Medio Reale` : `${meta.label} vs Latenza Media Reale`;
+      if (subEl) {
+        subEl.innerText = isTtfb
+          ? 'Asse Y: punteggio nella categoria attiva · Asse X: Time To First Token (TTFB) medio su chiamate riuscite (30g)'
+          : 'Asse Y: punteggio nella categoria attiva · Asse X: latenza media netta negli ultimi 30 giorni';
+      }
 
-      const pts = sortedModels.filter((m) => m.scores?.[activeCat] != null && m.avgLatencyMs != null && m.avgLatencyMs > 0);
+      const pts = sortedModels.filter((m) => m.scores?.[activeCat] != null && xValOf(m) != null && Number(xValOf(m)) > 0);
       const excludedCount = sortedModels.length - pts.length;
+      const paretoIndices = computeParetoFrontierIndices(pts, xValOf, activeCat);
+      const paretoSet = new Set(paretoIndices);
 
       if (metaEl) {
-        metaEl.innerText = `${pts.length} plottati${excludedCount > 0 ? ` · ${excludedCount} senza latenza o N/D` : ''}`;
+        const paretoNote = paretoIndices.length >= 2 ? ` · ${paretoIndices.length} frontiera Pareto` : '';
+        metaEl.innerText = `${pts.length} plottati${excludedCount > 0 ? ` · ${excludedCount} senza ${isTtfb ? 'TTFB' : 'latenza'} o N/D` : ''}${paretoNote}`;
       }
 
       if (pts.length === 0) {
-        wrapEl.innerHTML = `<p class="text-sm text-muted-foreground text-center py-10">Nessun modello in "${escapeHtml(meta.label)}" dispone sia del punteggio sia di richieste storiche con latenza misurata negli ultimi 30 giorni.</p>`;
+        const missingLabel = isTtfb ? 'un TTFB misurato (streaming)' : 'richieste storiche con latenza misurata';
+        wrapEl.innerHTML = `<p class="text-sm text-muted-foreground text-center py-10">Nessun modello in "${escapeHtml(meta.label)}" dispone sia del punteggio sia di ${missingLabel} negli ultimi 30 giorni.</p>`;
         return;
       }
 
@@ -3129,8 +3184,8 @@
       const innerW = w - pad.left - pad.right;
       const innerH = h - pad.top - pad.bottom;
 
-      const rawMinLat = Math.min(...pts.map((m) => Number(m.avgLatencyMs)));
-      const rawMaxLat = Math.max(...pts.map((m) => Number(m.avgLatencyMs)));
+      const rawMinLat = Math.min(...pts.map((m) => Number(xValOf(m))));
+      const rawMaxLat = Math.max(...pts.map((m) => Number(xValOf(m))));
       const minScore = Math.max(0, Math.floor(Math.min(...pts.map((m) => Number(m.scores[activeCat]))) / 10) * 10 - 5);
       const maxScore = Math.min(100, Math.ceil(Math.max(...pts.map((m) => Number(m.scores[activeCat]))) / 10) * 10 + 5);
       const ySpan = Math.max(10, maxScore - minScore);
@@ -3194,7 +3249,7 @@
       // Sweet-spot median guides (if >= 3 pts)
       let guideSvg = '';
       if (pts.length >= 3) {
-        const lats = pts.map((p) => p.avgLatencyMs).sort((a, b) => a - b);
+        const lats = pts.map((p) => Number(xValOf(p))).sort((a, b) => a - b);
         const scs = pts.map((p) => p.scores[activeCat]).sort((a, b) => a - b);
         const medLat = lats[Math.floor(lats.length / 2)];
         const medSc = scs[Math.floor(scs.length / 2)];
@@ -3204,9 +3259,19 @@
         `;
       }
 
+      // Subtle non-invasive Pareto frontier behind dots and labels
+      let paretoSvg = '';
+      if (paretoIndices.length >= 2) {
+        const paretoD = paretoIndices.map((idx, step) => {
+          const pm = pts[idx];
+          return `${step === 0 ? 'M' : 'L'}${xPos(xValOf(pm)).toFixed(1)},${yPos(pm.scores[activeCat]).toFixed(1)}`;
+        }).join(' ');
+        paretoSvg = `<path d="${paretoD}" fill="none" stroke="var(--foreground)" stroke-opacity="0.28" stroke-width="1.35" stroke-dasharray="3 3" stroke-linecap="round" stroke-linejoin="round" pointer-events="none" />`;
+      }
+
       const placedLabels = [];
       const dotsSvg = pts.map((m, idx) => {
-        const cxNum = xPos(m.avgLatencyMs);
+        const cxNum = xPos(xValOf(m));
         const cyNum = yPos(m.scores[activeCat]);
         const cx = cxNum.toFixed(1);
         const cy = cyNum.toFixed(1);
@@ -3238,6 +3303,10 @@
         `;
       }).join('');
 
+      const xAxisCaption = isTtfb
+        ? `TTFB medio · primo token (${scatterScale === 'log' ? 'scala log' : 'scala lineare'} · più a sinistra = più reattivo)`
+        : `Tempo medio di risposta (${scatterScale === 'log' ? 'scala log' : 'scala lineare'} · più a sinistra = più veloce)`;
+
       wrapEl.innerHTML = `
         <svg viewBox="0 0 ${w} ${h}" class="w-full h-auto aspect-[680/280] overflow-visible select-none">
           ${yGrid}
@@ -3245,8 +3314,9 @@
           <line x1="${pad.left}" y1="${pad.top + innerH}" x2="${w - pad.right}" y2="${pad.top + innerH}" stroke="var(--border)" />
           <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + innerH}" stroke="var(--border)" />
           ${guideSvg}
+          ${paretoSvg}
           ${dotsSvg}
-          <text x="${pad.left + innerW / 2}" y="${h - 4}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Tempo medio di risposta (${scatterScale === 'log' ? 'scala log' : 'scala lineare'} · più a sinistra = più veloce)</text>
+          <text x="${pad.left + innerW / 2}" y="${h - 4}" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">${xAxisCaption}</text>
         </svg>
         <div class="scatter-tooltip hidden absolute top-3 right-3 rounded-xl border bg-popover px-3 py-2 text-[11px] shadow-md pointer-events-none tabular-nums max-w-xs"></div>
       `;
@@ -3255,9 +3325,11 @@
       const hideScatterTip = () => tip && tip.classList.add('hidden');
       wrapEl.querySelectorAll('.scatter-pt').forEach((el) => {
         const showScatterTip = () => {
-          const m = pts[Number(el.dataset.sidx)];
+          const sidx = Number(el.dataset.sidx);
+          const m = pts[sidx];
           if (!m || !tip) return;
           const latMeta = formatLatencyMeta(m);
+          const onPareto = paretoSet.has(sidx);
           const errs = Array.isArray(m.errorsMonthly) ? m.errorsMonthly.filter((e) => Number(e.count) > 0) : [];
           const errorsHtml = errs.length > 0
             ? `<div class="mt-1.5 pt-1.5 border-t border-border/60 text-rose-700 dark:text-rose-400">
@@ -3268,10 +3340,14 @@
                </div>`
             : '';
           tip.innerHTML = `
-            <div class="font-medium text-foreground">${escapeHtml(m.displayName)}</div>
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-medium text-foreground">${escapeHtml(m.displayName)}</div>
+              ${onPareto && paretoIndices.length >= 2 ? '<span class="rounded border px-1.5 py-0.2 text-[9px] font-mono text-muted-foreground">Pareto</span>' : ''}
+            </div>
             <div class="text-[10px] font-mono text-muted-foreground mb-1">${escapeHtml(shortProviderName(m.platform))} · ${escapeHtml(latMeta.sourceShort)}</div>
             <div>${escapeHtml(meta.label)}: <span class="font-mono font-semibold text-foreground">${fmtScore(m.scores[activeCat])}</span></div>
             <div>Latenza media: <span class="font-mono font-semibold text-foreground">${fmtLatencyShort(m.avgLatencyMs)}${escapeHtml(latMeta.tpsText)}</span></div>
+            ${m.avgTtfbMs != null ? `<div>TTFB medio: <span class="font-mono font-semibold text-foreground">${fmtLatencyShort(m.avgTtfbMs)}</span></div>` : ''}
             ${latMeta.testAside ? `<div class="text-[10px] text-muted-foreground mt-0.5">${escapeHtml(latMeta.testAside)}</div>` : ''}
             ${errorsHtml}
           `;

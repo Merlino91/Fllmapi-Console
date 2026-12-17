@@ -895,17 +895,51 @@ function computeTokenUsage(db, now, context = {}) {
       }
 
       // Hierarchical separation: real chat calls first; manual 'model-test' only as fallback when no chat exists.
+      const ttfbAcc = new Map();
+      if (reqCols.has('ttfb_ms')) {
+        try {
+          for (const tr of db.prepare(`
+            SELECT r.platform, r.model_id,
+                   ${isTestExpr} AS is_test,
+                   SUM(r.ttfb_ms) AS sum_ttfb,
+                   COUNT(*) AS samples
+            FROM requests r
+            WHERE datetime(r.created_at) >= datetime('now', '-30 days')
+              ${hasStatus ? "AND r.status = 'success'" : ''}
+              AND r.ttfb_ms > 0
+            GROUP BY r.platform, r.model_id, is_test
+          `).all()) {
+            const sumTtfb = Number(tr.sum_ttfb ?? 0);
+            const samples = Number(tr.samples ?? 0);
+            if (!tr.platform || !tr.model_id || !(sumTtfb > 0) || !(samples > 0)) continue;
+            const k = `${tr.platform}:${tr.model_id}`;
+            const prev = ttfbAcc.get(k) || { chat: { sum: 0, samples: 0 }, test: { sum: 0, samples: 0 } };
+            const bucket = Number(tr.is_test) === 1 ? prev.test : prev.chat;
+            bucket.sum += sumTtfb;
+            bucket.samples += samples;
+            ttfbAcc.set(k, prev);
+          }
+        } catch {}
+      }
+
       for (const [key, acc] of latAcc) {
         const useChat = acc.chat.samples > 0;
         const primary = useChat ? acc.chat : acc.test;
         if (primary.samples > 0 && primary.sumMs > 0) {
           const tpsRaw = primary.tpsMs > 0 && primary.tpsOut > 0 ? (primary.tpsOut / (primary.tpsMs / 1000)) : null;
           const avgTokensPerSec = tpsRaw != null ? (tpsRaw >= 10 ? Math.round(tpsRaw) : Math.round(tpsRaw * 10) / 10) : null;
+          const ttfbEntry = ttfbAcc.get(key);
+          const ttfbBucket = ttfbEntry ? (useChat ? ttfbEntry.chat : ttfbEntry.test) : null;
+          const avgTtfbMs = (ttfbBucket && ttfbBucket.samples > 0 && ttfbBucket.sum > 0)
+            ? Math.round(ttfbBucket.sum / ttfbBucket.samples)
+            : null;
           latencyByModel.set(key, {
             avgLatencyMs: Math.round(primary.sumMs / primary.samples),
             latencySamples: primary.samples,
             latencySource: useChat ? 'chat' : 'test',
             avgTokensPerSec,
+            avgTtfbMs,
+            ttfbSamples: ttfbBucket ? ttfbBucket.samples : 0,
             testSamples: acc.test.samples,
             testLatencyMs: acc.test.samples > 0 && acc.test.sumMs > 0 ? Math.round(acc.test.sumMs / acc.test.samples) : null,
           });
@@ -1064,6 +1098,8 @@ function computeTokenUsage(db, now, context = {}) {
       latencySamples: latInfo ? latInfo.latencySamples : 0,
       latencySource: latInfo ? latInfo.latencySource : null,
       avgTokensPerSec: latInfo ? latInfo.avgTokensPerSec : null,
+      avgTtfbMs: latInfo ? latInfo.avgTtfbMs : null,
+      ttfbSamples: latInfo ? latInfo.ttfbSamples : 0,
       testSamples: latInfo ? latInfo.testSamples : 0,
       testLatencyMs: latInfo ? latInfo.testLatencyMs : null,
       errorsMonthly,
@@ -1405,7 +1441,10 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
     return empty;
   }
 
-  const ttfbExpr = reqCols.has('ttfb_ms') ? 'CAST(ROUND(AVG(CASE WHEN ttfb_ms > 0 THEN ttfb_ms END)) AS INTEGER)' : 'NULL';
+  const avgLatExpr = "CAST(ROUND(COALESCE(AVG(CASE WHEN status = 'success' AND latency_ms > 0 THEN latency_ms END), 0)) AS INTEGER)";
+  const ttfbExpr = reqCols.has('ttfb_ms')
+    ? "CAST(ROUND(AVG(CASE WHEN status = 'success' AND ttfb_ms > 0 THEN ttfb_ms END)) AS INTEGER)"
+    : 'NULL';
   const whereWindow = `datetime(created_at) >= datetime('now', '${sinceModifier}')`;
 
   try {
@@ -1416,7 +1455,7 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
         COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0) AS failureCount,
         COALESCE(SUM(input_tokens), 0) AS inputTokens,
         COALESCE(SUM(output_tokens), 0) AS outputTokens,
-        CAST(ROUND(COALESCE(AVG(NULLIF(latency_ms, 0)), 0)) AS INTEGER) AS avgLatencyMs,
+        ${avgLatExpr} AS avgLatencyMs,
         ${ttfbExpr} AS avgTtfbMs
       FROM requests
       WHERE ${whereWindow}
@@ -1450,7 +1489,7 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
         COUNT(*) AS requests,
         COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS successCount,
         COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0) AS failureCount,
-        CAST(ROUND(COALESCE(AVG(NULLIF(latency_ms, 0)), 0)) AS INTEGER) AS avgLatencyMs,
+        ${avgLatExpr} AS avgLatencyMs,
         ${ttfbExpr} AS avgTtfbMs,
         COALESCE(SUM(input_tokens), 0) AS inputTokens,
         COALESCE(SUM(output_tokens), 0) AS outputTokens
@@ -1975,8 +2014,8 @@ function inferModelMaker(platform, modelId, organizationId) {
   if (/nemotron|nvidia\//.test(id)) return 'nvidia';
   if (/kimi|moonshot/.test(id)) return 'moonshot';
   if (/minimax/.test(id)) return 'minimax';
-  if (/glm-|z-ai|zai-/.test(id)) return 'zhipu';
-  if (/command-/.test(id)) return 'cohere';
+  if (/glm-|z-ai|zai-|zhipu\//.test(id)) return 'zhipu';
+  if (/command-|c4ai-|(?:tiny|c4ai)-aya-|cohere\//.test(id)) return 'cohere';
   if (/ernie|qianfan/.test(id)) return 'baidu';
   if (/grok|xai\/|x-ai\//.test(id)) return 'xai';
   if (/sonar|perplexity\//.test(id)) return 'perplexity';
@@ -2650,6 +2689,8 @@ function matchModelsWithBenchmarks(dbModels, snapshot) {
       latencySamples: m.latencySamples ?? 0,
       latencySource: m.latencySource ?? null,
       avgTokensPerSec: m.avgTokensPerSec ?? null,
+      avgTtfbMs: m.avgTtfbMs ?? null,
+      ttfbSamples: m.ttfbSamples ?? 0,
       testSamples: m.testSamples ?? 0,
       testLatencyMs: m.testLatencyMs ?? null,
       errorsMonthly: Array.isArray(m.errorsMonthly) ? m.errorsMonthly : [],
