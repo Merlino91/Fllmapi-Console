@@ -1684,51 +1684,260 @@ export function queryDatabase(options = {}) {
 // ── External Benchmarks Sync & Cross-Provider Normalization (Read-Only) ──────
 const BENCHMARK_CATEGORIES = ['global', 'agentic', 'coding', 'reasoning', 'knowledge', 'multimodal'];
 
+// Only true non-lexical renames that cannot be inferred from tokens/grammar.
 const BENCHMARK_ALIAS_MAP = {
   'openai-fast': 'gpt-oss-20b',
-  'command-a-03-2025': 'c4ai-command-a-03-2025',
-  'command-r-08-2024': 'command-r-08-2024',
-  'cogito-2.1:671b': 'cogito-671b-v2.1',
-  'minimax-m1': 'minimax-m1-80k',
-  'devstral-2:123b': 'devstral-2',
-  'mistral-large-3-675b-instruct-2512': 'mistral-large-3',
-  'mistral-large-3:675b': 'mistral-large-3',
 };
 
-function normalizeBenchmarkKeys(raw) {
-  let s = String(raw || '').toLowerCase().trim();
-  if (!s) return [];
-  const out = new Set();
-  s = s.replace(/^(?:@cf\/[^/]+\/|accounts\/[^/]+\/models\/|[^/]+\/)+/, '');
-  if (BENCHMARK_ALIAS_MAP[s]) s = BENCHMARK_ALIAS_MAP[s];
-  s = s
-    .replace(/:(free|latest|cloud|thinking|exacto|extended)$/i, '')
-    .replace(/-(free|latest|fp8|bf16|fast|exacto)$/i, '')
-    .replace(/-fp8-fast$/i, '')
-    .replace(/-venice-edition$/i, '');
+const PACKAGING_TOKEN_RE = /^(?:free|latest|cloud|fast|turbo|nitro|online|exacto|extended|lora|fp\d+(?:e\d+)?|bf\d+|int\d+|q\d+(?:_[a-z0-9]+)?|awq|gptq|gguf|nvfp\d+|\d{4}free|\d{8}|\d{4}|\d{2}-202\d)$/;
+const ROLE_SUFFIX_TOKEN_RE = /^(?:instruct|it|chat|versatile|instant|preview|exp|thinking|reasoning)$/;
+const TIER_OR_SIZE_FAMILY_GUARD_RE = /^(?:v?\d|small|medium|large|mini|micro|tiny|nano|flash|pro|lite|plus|ultra|max|turbo|chat|code|coder|instruct|reasoning|thinking)$/;
+const PARAM_SIZE_TOKEN_RE = /^(?:\d+(?:\.\d+)?[bm]|a\d+(?:\.\d+)?b)$/;
+const CAPABILITY_QUALIFIER_RE = /^(?:flash|flashx|lite|pro|mini|micro|tiny|nano|small|medium|large|plus|super|ultra|max|omni|vl|vision|coder|code|math|guard|safeguard|nemoguard|audio|tts|fim|robotics|ocr|distill|air|airx|bolt|lightning|spark|earth|fire|water|arabic|opus|sonnet|haiku)$/;
 
-  const noVendor = s.replace(/^(?:zai|z-ai|parasail|chutes|fireworks)-/, '');
-  for (const b0 of [s, noVendor]) {
-    let b = b0
-      .replace(/:/g, '-')
-      .replace(/v(\d+)p(\d+)/g, '$1.$2')
-      .replace(/llama-v(\d+)/g, 'llama-$1')
-      .replace(/\b(llama|gemma|qwen|mistral|deepseek|gemini|claude|gpt|glm)(\d)/g, '$1-$2')
-      .replace(/_/g, '-');
-    if (BENCHMARK_ALIAS_MAP[b]) b = BENCHMARK_ALIAS_MAP[b];
-    out.add(b);
-    const st = b
-      .replace(/-(instruct|it|chat|versatile|instant|preview|exp)(-\d{4,8})?$/g, '')
-      .replace(/-(0\d-202\d|1\d-202\d|\d{4}-\d{2}-\d{2}|\d{4})$/g, '')
-      .replace(/-(instruct|it|chat)$/g, '');
-    out.add(st);
-    out.add(st.replace(/-a\d+b\b/g, ''));
+function stripPathEnvelope(raw) {
+  let s = String(raw || '').toLowerCase().trim();
+  if (!s) return '';
+  // Strip provider/repo path prefixes only when separated by `/` without spaces.
+  s = s.replace(/^(?:[^/\s]+\/)+/, '');
+  return s.trim();
+}
+
+function registerVendorVariants(set, rawVendor) {
+  const clean = String(rawVendor || '').toLowerCase().trim().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  if (!clean || clean.length < 2) return;
+  set.add(clean);
+  const noOrg = clean.replace(/-(?:org|ai|labs)$/, '');
+  if (noOrg.length >= 2) set.add(noOrg);
+  if (noOrg.endsWith('ai') && noOrg.length > 4) set.add(noOrg.slice(0, -2));
+  if (clean === 'zai' || clean === 'zai-org' || clean === 'z-ai') {
+    set.add('zai');
+    set.add('z-ai');
   }
-  for (const v of [...out]) {
-    out.add(v.replace(/[^a-z0-9.]/g, ''));
-    out.add(v.replace(/[^a-z0-9]/g, ''));
+}
+
+function extractDynamicVendorTokens(entries = [], dbModels = []) {
+  const vendors = new Set();
+  for (const e of entries || []) {
+    registerVendorVariants(vendors, e?.organizationId);
+    const orgWord = String(e?.organization || '').split(/[\/,(]/)[0]?.trim();
+    if (orgWord && !orgWord.includes(' ')) registerVendorVariants(vendors, orgWord);
+    const idRaw = String(e?.canonicalId || '').trim();
+    if (idRaw.includes('/')) {
+      for (const seg of idRaw.split('/').slice(0, -1)) registerVendorVariants(vendors, seg);
+    }
   }
-  return [...out].filter((v) => v.length >= 3);
+  for (const m of dbModels || []) {
+    const idRaw = String(m?.modelId || '').trim();
+    if (idRaw.includes('/')) {
+      for (const seg of idRaw.split('/').slice(0, -1)) {
+        if (seg && !seg.startsWith('@') && seg !== 'accounts' && seg !== 'models') {
+          registerVendorVariants(vendors, seg);
+        }
+      }
+    }
+  }
+  return vendors;
+}
+
+function tokenizeModelGrammar(rawSegment) {
+  let s = String(rawSegment || '').toLowerCase().trim();
+  if (!s) return [];
+  s = s
+    .replace(/\+/g, '-plus')
+    .replace(/_/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/v(\d+)p(\d+)/g, '$1.$2')
+    .replace(/llama-v(\d+)/g, 'llama-$1')
+    .replace(/\b(llama|gemma|qwen|mistral|deepseek|gemini|claude|gpt|glm)(\d)/g, '$1-$2');
+  // Rejoin hyphenated version sub-segments (e.g. llama-3-3-70b -> llama-3.3-70b, qwen-3-5-35b -> qwen-3.5-35b)
+  // while leaving size/arch numbers intact.
+  s = s.replace(/(?<=\b(?:llama|gemma|qwen|mistral|deepseek|gemini|claude|gpt|glm|granite|cogito|nemotron|minimax|devstral|v)-?)(\d+)-(\d+)(?=-|$)/g, '$1.$2');
+  return s.split(/-+/).filter(Boolean);
+}
+
+function stripEdgePackagingTokens(tokens) {
+  const arr = [...tokens];
+  while (arr.length > 1 && PACKAGING_TOKEN_RE.test(arr[arr.length - 1])) arr.pop();
+  while (arr.length > 1 && (arr[0] === 'free' || arr[0] === 'latest')) arr.shift();
+  // Re-check YYYY-MM-DD / MM-YYYY style trailing date pairs
+  if (arr.length > 3 && /^\d{4}$/.test(arr[arr.length - 3]) && /^\d{2}$/.test(arr[arr.length - 2]) && /^\d{2}$/.test(arr[arr.length - 1])) {
+    arr.splice(arr.length - 3, 3);
+  }
+  if (arr.length > 2 && /^\d{2}$/.test(arr[arr.length - 2]) && /^202\d$/.test(arr[arr.length - 1])) {
+    arr.splice(arr.length - 2, 2);
+  }
+  while (arr.length > 1 && PACKAGING_TOKEN_RE.test(arr[arr.length - 1])) arr.pop();
+  return arr;
+}
+
+function stripRoleSuffixTokens(tokens) {
+  const arr = [...tokens];
+  while (arr.length > 1 && ROLE_SUFFIX_TOKEN_RE.test(arr[arr.length - 1])) arr.pop();
+  return arr;
+}
+
+function withoutLeadingVendorToken(tokens, vendorTokens) {
+  if (!vendorTokens || tokens.length < 2) return null;
+  let dropCount = 0;
+  if (tokens.length >= 3 && vendorTokens.has(`${tokens[0]}-${tokens[1]}`)) {
+    dropCount = 2;
+  } else if (vendorTokens.has(tokens[0])) {
+    dropCount = 1;
+  }
+  if (dropCount === 0 || tokens.length - dropCount < 2) return null;
+  const next = tokens[dropCount];
+  if (TIER_OR_SIZE_FAMILY_GUARD_RE.test(next) || !/[a-z]{2,}/.test(next)) return null;
+  return tokens.slice(dropCount);
+}
+
+function normalizeBenchmarkKeys(raw, vendorTokens = null) {
+  const s0 = stripPathEnvelope(raw);
+  if (!s0) return [];
+
+  const bases = [s0];
+  const noParens = s0.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  if (noParens && noParens !== s0) bases.push(noParens);
+
+  // Grammatical `:` classification: parameter-size `:671b` stays bound; channel/quant `:fp8` emits both bound and stripped.
+  const expanded = [];
+  for (const b of bases) {
+    const mapped = BENCHMARK_ALIAS_MAP[b] || b;
+    expanded.push(mapped);
+    const colonIdx = mapped.lastIndexOf(':');
+    if (colonIdx > 0) {
+      const head = mapped.slice(0, colonIdx).trim();
+      const tail = mapped.slice(colonIdx + 1).trim();
+      if (head && !/^\d+(?:\.\d+)?[bm]$/i.test(tail)) {
+        expanded.push(BENCHMARK_ALIAS_MAP[head] || head);
+      }
+    }
+  }
+
+  const primary = [];
+  const secondary = [];
+  const pushForm = (target, str) => {
+    if (!str || str.length < 3) return;
+    target.push(str);
+    const dotCompact = str.replace(/[^a-z0-9.]/g, '');
+    const alphaCompact = str.replace(/[^a-z0-9]/g, '');
+    if (dotCompact.length >= 3) target.push(dotCompact);
+    if (alphaCompact.length >= 3) target.push(alphaCompact);
+  };
+
+  for (const item of expanded) {
+    const toks = tokenizeModelGrammar(item.replace(/:/g, '-'));
+    if (!toks.length) continue;
+
+    const exact = toks.join('-');
+    pushForm(primary, BENCHMARK_ALIAS_MAP[exact] || exact);
+
+    const noPkg = stripEdgePackagingTokens(toks);
+    const noPkgStr = noPkg.join('-');
+    pushForm(primary, BENCHMARK_ALIAS_MAP[noPkgStr] || noPkgStr);
+
+    const noRole = stripRoleSuffixTokens(noPkg);
+    pushForm(secondary, noRole.join('-'));
+
+    const noMoe = noRole.filter((t, idx) => idx === 0 || !/^a\d+(?:\.\d+)?b$/.test(t));
+    pushForm(secondary, noMoe.join('-'));
+
+    // Dynamic vendor prefix fallback (only when vendorTokens are available and guard passes)
+    const strippedVendor = withoutLeadingVendorToken(noPkg, vendorTokens);
+    if (strippedVendor) {
+      const vStr = strippedVendor.join('-');
+      pushForm(secondary, BENCHMARK_ALIAS_MAP[vStr] || vStr);
+      const vNoRole = stripRoleSuffixTokens(strippedVendor);
+      pushForm(secondary, vNoRole.join('-'));
+    }
+  }
+
+  const dedup = new Set();
+  for (const k of primary) dedup.add(k);
+  for (const k of secondary) dedup.add(k);
+  return [...dedup];
+}
+
+function buildCoreSignature(raw, vendorTokens = null) {
+  const s0 = stripPathEnvelope(raw).replace(/\([^)]*\)/g, ' ').trim();
+  if (!s0) return null;
+  const colonIdx = s0.lastIndexOf(':');
+  const trimmed = (colonIdx > 0 && !/^\d+(?:\.\d+)?[bm]$/i.test(s0.slice(colonIdx + 1).trim()))
+    ? s0.slice(0, colonIdx).trim()
+    : s0;
+  let toks = stripRoleSuffixTokens(stripEdgePackagingTokens(tokenizeModelGrammar(trimmed.replace(/:/g, '-'))));
+  const vStripped = withoutLeadingVendorToken(toks, vendorTokens);
+  if (vStripped) toks = vStripped;
+  if (toks.length < 2) return null;
+
+  const caps = new Set();
+  const sizes = new Set();
+  for (const t of toks) {
+    if (CAPABILITY_QUALIFIER_RE.test(t)) caps.add(t);
+    if (PARAM_SIZE_TOKEN_RE.test(t)) sizes.add(t);
+  }
+  return { toks, caps, sizes };
+}
+
+function isOrderedSubsequence(shorter, longer) {
+  let i = 0;
+  const skipped = [];
+  for (let j = 0; j < longer.length; j++) {
+    if (i < shorter.length && longer[j] === shorter[i]) {
+      i++;
+    } else {
+      skipped.push({
+        tok: longer[j],
+        idx: j,
+        prev: j > 0 ? longer[j - 1] : null,
+        isTrailing: i === shorter.length,
+      });
+    }
+  }
+  return i === shorter.length ? skipped : null;
+}
+
+function findUniqueStructuralMatch(rawId, scoredSignatures, vendorTokens) {
+  const qSig = buildCoreSignature(rawId, vendorTokens);
+  if (!qSig || qSig.toks.length < 2) return null;
+
+  const matches = [];
+  for (const { entry, sig } of scoredSignatures) {
+    if (!sig || sig.toks[0] !== qSig.toks[0]) continue;
+    // Strict invariant: identical capability/tier qualifiers (flash, lite, pro, mini, guard, vl, etc.)
+    if (qSig.caps.size !== sig.caps.size) continue;
+    let capsEqual = true;
+    for (const c of qSig.caps) if (!sig.caps.has(c)) { capsEqual = false; break; }
+    if (!capsEqual) continue;
+
+    // Direction A: query omits trailing/MoE parameter sizes present on the benchmark record (e.g. nemotron-3.5-lightning vs ...-30b-a3b)
+    if (qSig.toks.length < sig.toks.length) {
+      const skipped = isOrderedSubsequence(qSig.toks, sig.toks);
+      if (skipped && skipped.every((x) => PARAM_SIZE_TOKEN_RE.test(x.tok)) && qSig.sizes.size === 0) {
+        matches.push(entry);
+        continue;
+      }
+    }
+
+    // Direction B: query includes only an interior single-letter arch modifier (granite-4.0-h-micro)
+    // or an interior vendor/base-arch infix (hermes-3-llama-3.1-405b). Never ignore trailing fine-tune names.
+    if (qSig.toks.length > sig.toks.length) {
+      const skipped = isOrderedSubsequence(sig.toks, qSig.toks);
+      if (skipped) {
+        const safeSkip = skipped.every((x) => {
+          if (x.isTrailing) return false;
+          if (CAPABILITY_QUALIFIER_RE.test(x.tok) || PARAM_SIZE_TOKEN_RE.test(x.tok)) return false;
+          if (/^[a-z]$/.test(x.tok)) return true; // interior single arch letter like 'h'
+          if (vendorTokens && vendorTokens.has(x.tok)) return true;
+          if (x.prev && /^[a-z]{3,}$/.test(x.prev) && x.prev !== qSig.toks[0]) return true; // embedded base version (llama 3.1)
+          return false;
+        });
+        if (safeSkip) matches.push(entry);
+      }
+    }
+  }
+
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function inferModelMaker(platform, modelId, organizationId) {
@@ -2357,34 +2566,52 @@ async function ensureBenchmarksSnapshot(force = false) {
   }
 }
 
+function hasAnyBenchmarkScore(entry) {
+  const s = entry?.scores;
+  if (!s) return false;
+  return BENCHMARK_CATEGORIES.some((cat) => s[cat] != null);
+}
+
 function matchModelsWithBenchmarks(dbModels, snapshot) {
+  const scoredEntries = (snapshot?.entries || []).filter(hasAnyBenchmarkScore);
+  const vendorTokens = extractDynamicVendorTokens(scoredEntries, dbModels);
+
   const index = new Map();
-  for (const entry of snapshot?.entries || []) {
-    for (const k of normalizeBenchmarkKeys(entry.canonicalId)) {
+  for (const entry of scoredEntries) {
+    for (const k of normalizeBenchmarkKeys(entry.canonicalId, vendorTokens)) {
       if (!index.has(k)) index.set(k, entry);
     }
     if (entry.displayName) {
-      for (const k of normalizeBenchmarkKeys(entry.displayName)) {
+      for (const k of normalizeBenchmarkKeys(entry.displayName, vendorTokens)) {
         if (!index.has(k)) index.set(k, entry);
       }
     }
   }
 
+  const scoredSignatures = scoredEntries.map((entry) => ({
+    entry,
+    sig: buildCoreSignature(entry.canonicalId, vendorTokens) || buildCoreSignature(entry.displayName, vendorTokens),
+  }));
+
   const models = (dbModels || []).map((m) => {
     let matched = null;
-    for (const k of normalizeBenchmarkKeys(m.modelId)) {
+    for (const k of normalizeBenchmarkKeys(m.modelId, vendorTokens)) {
       if (index.has(k)) {
         matched = index.get(k);
         break;
       }
     }
     if (!matched && m.displayName) {
-      for (const k of normalizeBenchmarkKeys(m.displayName)) {
+      for (const k of normalizeBenchmarkKeys(m.displayName, vendorTokens)) {
         if (index.has(k)) {
           matched = index.get(k);
           break;
         }
       }
+    }
+    if (!matched) {
+      matched = findUniqueStructuralMatch(m.modelId, scoredSignatures, vendorTokens)
+        || (m.displayName ? findUniqueStructuralMatch(m.displayName, scoredSignatures, vendorTokens) : null);
     }
 
     const maker = inferModelMaker(m.platform, m.modelId, matched?.organizationId || matched?.organization);
