@@ -299,6 +299,30 @@ const MONTHLY_POOL_PLATFORMS = new Set([
   'cartesia', 'typecast', 'speechify', 'roboflow', 'gizmo', 'moondream', 'apify',
 ]);
 
+// Mirror FreeLLMAPI server/src/services/ratelimit.ts defaults (UTC-midnight shared account caps)
+const DEFAULT_PROVIDER_DAILY_REQUEST_CAPS = {
+  openrouter: 1000,
+  modelscope: 100,
+  requesty: 180,
+  nagaai: 90,
+};
+
+const DEFAULT_PROVIDER_DAILY_TOKEN_CAPS = {
+  navy: 150_000,
+};
+
+function resolveDefaultDailyCap(prefix, platform, defaultsMap) {
+  const envRaw = process.env[`${prefix}${String(platform || '').toUpperCase()}`];
+  if (envRaw !== undefined && String(envRaw).trim() !== '') {
+    const n = Number(envRaw);
+    if (Number.isFinite(n) && n >= 0) {
+      return n === 0 ? { cap: null, source: 'env_disabled' } : { cap: n, source: 'env' };
+    }
+  }
+  const def = defaultsMap[platform];
+  return def != null ? { cap: def, source: 'default' } : { cap: null, source: null };
+}
+
 function resolveMonthlyBudgetKind(m, resolvedBudget, cadence) {
   if (!resolvedBudget || resolvedBudget <= 0) return 'none';
   if (m.platform === 'custom' && (!m.tpd_limit || m.tpd_limit <= 0)) return 'monthly_real';
@@ -602,10 +626,57 @@ function computeTokenUsage(db, now, context = {}) {
 
   const keyCols = getTableColumns(db, 'api_keys');
   const keyCountMap = new Map();
+  const keyDailyCapByPlatform = new Map();
   try {
     const statusFilter = keyCols.has('status') ? "AND status IN ('healthy', 'unknown')" : '';
-    for (const k of db.prepare(`SELECT platform, COUNT(*) AS count FROM api_keys WHERE enabled = 1 ${statusFilter} GROUP BY platform`).all()) {
-      keyCountMap.set(k.platform, Number(k.count ?? 0));
+    const hasDailyReqCapCol = keyCols.has('daily_request_cap');
+    const hasDailyTokCapCol = keyCols.has('daily_token_cap');
+    const reqCapExpr = hasDailyReqCapCol ? 'COALESCE(daily_request_cap, 0) AS daily_request_cap' : '0 AS daily_request_cap';
+    const tokCapExpr = hasDailyTokCapCol ? 'COALESCE(daily_token_cap, 0) AS daily_token_cap' : '0 AS daily_token_cap';
+    for (const k of db.prepare(`SELECT platform, ${reqCapExpr}, ${tokCapExpr} FROM api_keys WHERE enabled = 1 ${statusFilter}`).all()) {
+      keyCountMap.set(k.platform, (keyCountMap.get(k.platform) ?? 0) + 1);
+      let entry = keyDailyCapByPlatform.get(k.platform);
+      if (!entry) {
+        entry = {
+          healthyKeys: 0,
+          reqDefault: resolveDefaultDailyCap('PROVIDER_DAILY_REQUEST_CAP_', k.platform, DEFAULT_PROVIDER_DAILY_REQUEST_CAPS),
+          tokDefault: resolveDefaultDailyCap('PROVIDER_DAILY_TOKEN_CAP_', k.platform, DEFAULT_PROVIDER_DAILY_TOKEN_CAPS),
+          reqAllCapped: true,
+          reqSum: 0,
+          reqOverrideCount: 0,
+          reqOverrideSum: 0,
+          reqUsedEnv: false,
+          tokAllCapped: true,
+          tokSum: 0,
+          tokOverrideCount: 0,
+          tokOverrideSum: 0,
+          tokUsedEnv: false,
+        };
+        keyDailyCapByPlatform.set(k.platform, entry);
+      }
+      entry.healthyKeys += 1;
+      const kReqCap = Number(k.daily_request_cap ?? 0);
+      if (Number.isFinite(kReqCap) && kReqCap > 0) {
+        entry.reqSum += kReqCap;
+        entry.reqOverrideCount += 1;
+        entry.reqOverrideSum += kReqCap;
+      } else if (entry.reqDefault.cap != null) {
+        entry.reqSum += entry.reqDefault.cap;
+        if (entry.reqDefault.source === 'env') entry.reqUsedEnv = true;
+      } else {
+        entry.reqAllCapped = false;
+      }
+      const kTokCap = Number(k.daily_token_cap ?? 0);
+      if (Number.isFinite(kTokCap) && kTokCap > 0) {
+        entry.tokSum += kTokCap;
+        entry.tokOverrideCount += 1;
+        entry.tokOverrideSum += kTokCap;
+      } else if (entry.tokDefault.cap != null) {
+        entry.tokSum += entry.tokDefault.cap;
+        if (entry.tokDefault.source === 'env') entry.tokUsedEnv = true;
+      } else {
+        entry.tokAllCapped = false;
+      }
     }
   } catch {}
 
@@ -718,6 +789,8 @@ function computeTokenUsage(db, now, context = {}) {
 
   const rpdUsedByPlatform = new Map();
   const tpdUsedByPlatform = new Map();
+  const rpdUsedUtcByPlatform = new Map();
+  const tpdUsedUtcByPlatform = new Map();
   const rpmUsedByPlatform = new Map();
   const tpmUsedByPlatform = new Map();
   const rpdUsedByModel = new Map();
@@ -734,11 +807,14 @@ function computeTokenUsage(db, now, context = {}) {
     const modelSelectExpr = hasModelCol ? 'model_id' : "'' AS model_id";
     const groupByExpr = hasModelCol ? 'GROUP BY platform, model_id' : 'GROUP BY platform';
     const windowCaseSql = `CASE WHEN platform = 'google' THEN ? WHEN platform IN (${utcPlaceholders}) THEN ? WHEN platform = 'onomeo' THEN ? ELSE ? END`;
+    const queryFloorMs = Math.min(dayAgo, utcStartMs);
 
     const rluRows = db.prepare(`
       SELECT platform, ${modelSelectExpr},
              SUM(CASE WHEN kind = 'request' AND created_at_ms > (${windowCaseSql}) THEN 1 ELSE 0 END) AS rpd_used,
              SUM(CASE WHEN kind = 'tokens' AND created_at_ms > (${windowCaseSql}) THEN ${tokensColExpr} ELSE 0 END) AS tpd_used,
+             SUM(CASE WHEN kind = 'request' AND created_at_ms > ? THEN 1 ELSE 0 END) AS rpd_used_utc,
+             SUM(CASE WHEN kind = 'tokens' AND created_at_ms > ? THEN ${tokensColExpr} ELSE 0 END) AS tpd_used_utc,
              SUM(CASE WHEN kind = 'request' AND created_at_ms > ? THEN 1 ELSE 0 END) AS rpm_used,
              SUM(CASE WHEN kind = 'tokens' AND created_at_ms > ? THEN ${tokensColExpr} ELSE 0 END) AS tpm_used,
              MIN(CASE WHEN kind = 'request' THEN created_at_ms END) AS oldest_req_24h,
@@ -749,13 +825,16 @@ function computeTokenUsage(db, now, context = {}) {
     `).all(
       ptStartMs, ...utcPlatforms, utcStartMs, fiveHoursAgo, dayAgo,
       ptStartMs, ...utcPlatforms, utcStartMs, fiveHoursAgo, dayAgo,
+      utcStartMs, utcStartMs,
       oneMinuteAgo, oneMinuteAgo,
-      fiveHoursAgo, dayAgo,
+      fiveHoursAgo, queryFloorMs,
     );
 
     for (const r of rluRows) {
       const rpd = Number(r.rpd_used ?? 0);
       const tpd = Number(r.tpd_used ?? 0);
+      const rpdUtc = Number(r.rpd_used_utc ?? 0);
+      const tpdUtc = Number(r.tpd_used_utc ?? 0);
       const rpm = Number(r.rpm_used ?? 0);
       const tpm = Number(r.tpm_used ?? 0);
       if (rpd > 0) {
@@ -765,6 +844,12 @@ function computeTokenUsage(db, now, context = {}) {
       if (tpd > 0) {
         tpdUsedByPlatform.set(r.platform, (tpdUsedByPlatform.get(r.platform) ?? 0) + tpd);
         if (r.model_id) tpdUsedByModel.set(`${r.platform}:${r.model_id}`, tpd);
+      }
+      if (rpdUtc > 0) {
+        rpdUsedUtcByPlatform.set(r.platform, (rpdUsedUtcByPlatform.get(r.platform) ?? 0) + rpdUtc);
+      }
+      if (tpdUtc > 0) {
+        tpdUsedUtcByPlatform.set(r.platform, (tpdUsedUtcByPlatform.get(r.platform) ?? 0) + tpdUtc);
       }
       if (rpm > 0) {
         rpmUsedByPlatform.set(r.platform, (rpmUsedByPlatform.get(r.platform) ?? 0) + rpm);
@@ -1327,6 +1412,70 @@ function computeTokenUsage(db, now, context = {}) {
   }
 
   for (const summary of providerMap.values()) {
+    const capInfo = keyDailyCapByPlatform.get(summary.platform);
+    const rpdUsedUtc = rpdUsedUtcByPlatform.get(summary.platform) ?? 0;
+    const tpdUsedUtc = tpdUsedUtcByPlatform.get(summary.platform) ?? 0;
+
+    summary.dailyRequestCap = null;
+    summary.dailyRequestCapSource = null;
+    summary.dailyRequestCapApplied = false;
+    summary.partialDailyRequestCap = null;
+    summary.dailyRequestCapKeys = capInfo ? capInfo.reqOverrideCount : 0;
+
+    summary.dailyTokenCap = null;
+    summary.dailyTokenCapSource = null;
+    summary.dailyTokenCapApplied = false;
+    summary.partialDailyTokenCap = null;
+    summary.dailyTokenCapKeys = capInfo ? capInfo.tokOverrideCount : 0;
+
+    summary.hasDailyCapOverride = Boolean(capInfo && (capInfo.reqOverrideCount > 0 || capInfo.tokOverrideCount > 0));
+    summary.rpdUsedUtc = rpdUsedUtc;
+    summary.tpdUsedUtc = tpdUsedUtc;
+
+    if (capInfo && capInfo.healthyKeys > 0) {
+      if (capInfo.reqAllCapped && capInfo.reqSum > 0) {
+        summary.dailyRequestCap = capInfo.reqSum;
+        summary.dailyRequestCapSource = capInfo.reqOverrideCount > 0 ? 'key' : (capInfo.reqUsedEnv ? 'env' : 'default');
+        const binds = summary.rpdLimit == null || summary.rpdLimit <= 0 || capInfo.reqSum <= summary.rpdLimit;
+        if (binds) {
+          summary.rpdLimit = capInfo.reqSum;
+          summary.rpdUsed = rpdUsedUtc;
+          summary.dailyRequestCapApplied = true;
+        }
+      } else if (capInfo.reqOverrideCount > 0) {
+        summary.partialDailyRequestCap = {
+          cappedKeys: capInfo.reqOverrideCount,
+          totalKeys: capInfo.healthyKeys,
+          capSum: capInfo.reqOverrideSum,
+        };
+      }
+
+      if (capInfo.tokAllCapped && capInfo.tokSum > 0) {
+        summary.dailyTokenCap = capInfo.tokSum;
+        summary.dailyTokenCapSource = capInfo.tokOverrideCount > 0 ? 'key' : (capInfo.tokUsedEnv ? 'env' : 'default');
+        const bindsTpd = summary.tpdLimit == null || summary.tpdLimit <= 0 || capInfo.tokSum <= summary.tpdLimit;
+        const bindsBudget = summary.dailyTokenBudget <= 0 || capInfo.tokSum < summary.dailyTokenBudget;
+        if (bindsTpd) {
+          summary.tpdLimit = capInfo.tokSum;
+          summary.tpdUsed = tpdUsedUtc;
+          summary.dailyTokenCapApplied = true;
+        }
+        if (bindsTpd || bindsBudget) {
+          summary.dailyTokenBudget = capInfo.tokSum;
+          summary.dailyTokenCappedUsed = Math.min(capInfo.tokSum, tpdUsedUtc);
+          summary.dailyTokenRemaining = Math.max(0, capInfo.tokSum - tpdUsedUtc);
+          summary.dailyTokenKind = 'tpd_real';
+          summary.dailyTokenCapApplied = true;
+        }
+      } else if (capInfo.tokOverrideCount > 0) {
+        summary.partialDailyTokenCap = {
+          cappedKeys: capInfo.tokOverrideCount,
+          totalKeys: capInfo.healthyKeys,
+          capSum: capInfo.tokOverrideSum,
+        };
+      }
+    }
+
     summary.rpdRemaining = summary.rpdLimit != null ? Math.max(0, summary.rpdLimit - summary.rpdUsed) : null;
     summary.tpdRemaining = summary.tpdLimit != null ? Math.max(0, summary.tpdLimit - summary.tpdUsed) : null;
     summary.weeklyTokenBudget = summary.dailyTokenBudget > 0 ? summary.dailyTokenBudget * 7 : 0;
@@ -1346,9 +1495,9 @@ function computeTokenUsage(db, now, context = {}) {
   const totalExpired = pools.reduce((s, p) => s + p.expired, 0);
   const totalUsed = modelBudgets.reduce((s, m) => s + m.used, 0);
   const cappedUsed = pools.filter((p) => p.budget > 0).reduce((s, p) => s + Math.min(p.budget, p.used), 0);
-  const totalDailyTokenBudget = pools.reduce((s, p) => s + p.dailyTokenBudget, 0);
-  const totalDailyTokenRemaining = pools.reduce((s, p) => s + p.dailyTokenRemaining, 0);
-  const totalDailyTokenUsedCapped = pools.reduce((s, p) => s + p.dailyTokenCappedUsed, 0);
+  const totalDailyTokenBudget = providers.reduce((s, p) => s + p.dailyTokenBudget, 0);
+  const totalDailyTokenRemaining = providers.reduce((s, p) => s + p.dailyTokenRemaining, 0);
+  const totalDailyTokenUsedCapped = providers.reduce((s, p) => s + p.dailyTokenCappedUsed, 0);
 
   let totalRpdLimit = 0;
   let totalRpdUsedCapped = 0;

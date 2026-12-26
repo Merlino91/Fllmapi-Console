@@ -362,8 +362,8 @@ content = replaceExact(
 // Wrap dispatch with AsyncLocalStorage to capture rate-limit headers from 429 fetch responses
 content = replaceExact(
   content,
-  '      outcome = await withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })));',
-  '      outcome = await retryHintAls.run(hintBox, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));',
+  '      outcome = await withModelEgress(route.egress, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));',
+  '      outcome = await retryHintAls.run(hintBox, () => withModelEgress(route.egress, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })))));',
   'wrapDispatchWithRetryHintAls'
 );
 

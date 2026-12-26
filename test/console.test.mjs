@@ -35,6 +35,7 @@ assert.ok(html.includes('role="switch"') && html.includes('aria-selected=') && h
 assert.ok(html.includes('aspect-[560/210]') && html.includes('aspect-[680/280]') && html.includes('const padL = 76'), 'Expected responsive SVG aspect ratios and left label padding');
 assert.ok(html.includes('AbortController') && html.includes('fetchSeq') && html.includes('solo chiave') && !html.includes('off catena'), 'Expected AbortController polling guard and unified solo chiave badge');
 assert.ok(html.includes('Errori mensili:') && html.includes('m.errorsMonthly'), 'Expected conditional monthly error breakdown in scatter tooltip');
+assert.ok(html.includes('dailyTokenCapApplied') && html.includes('dailyRequestCapApplied') && html.includes('Key · Cap'), 'Expected provider daily cap badges and stacked bar handling');
 assert.ok(html.includes('setScatterScale') && html.includes("scatterScale = localStorage.getItem('fllm_console_scatter_scale') || 'log'") && html.includes('Math.log10'), 'Expected Log | Lineare scatter scale toggle defaulting to log');
 assert.ok(html.includes('setScatterMetric') && html.includes("scatterMetric = localStorage.getItem('fllm_console_scatter_metric') || 'total'") && html.includes('TTFB medio:'), 'Expected Totale | TTFB metric toggle and tooltip');
 assert.ok(html.includes('computeParetoFrontierIndices') && html.includes('frontiera Pareto'), 'Expected subtle Pareto frontier in scatter plot');
@@ -220,6 +221,88 @@ try {
   assert.equal(byId('c4ai-aya-vision-32b').maker, 'cohere');
 
   db.close();
+
+  // 3b. Verify provider-wide daily_request_cap / daily_token_cap (per-key override, defaults, UTC boundary, partial cap)
+  const capDbPath = path.join(tmpDir, 'daily_caps.db');
+  const capDb = new DatabaseSync(capDbPath);
+  capDb.exec(`
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);
+    CREATE TABLE models (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
+      monthly_token_budget TEXT DEFAULT '', intelligence_rank INTEGER DEFAULT 999, size_label TEXT DEFAULT '',
+      rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
+      endpoint_scope TEXT DEFAULT '', overrides_json TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
+    CREATE TABLE api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, status TEXT DEFAULT 'healthy',
+      enabled INTEGER DEFAULT 1, daily_request_cap INTEGER NOT NULL DEFAULT 0, daily_token_cap INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE model_monthly_usage (platform TEXT, model_id TEXT, month TEXT, tokens INTEGER);
+    CREATE TABLE rate_limit_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, key_id INTEGER, kind TEXT, tokens INTEGER, created_at_ms INTEGER);
+
+    INSERT INTO api_keys (platform, label, status, enabled, daily_request_cap, daily_token_cap) VALUES
+      ('openrouter', 'or1', 'healthy', 1, 50, 0),
+      ('openrouter', 'or2', 'healthy', 1, 0, 0),
+      ('navy', 'nv1', 'healthy', 1, 0, 0),
+      ('groq', 'gq1', 'healthy', 1, 0, 100000),
+      ('cerebras', 'cb1', 'healthy', 1, 500, 0),
+      ('cerebras', 'cb2', 'healthy', 1, 0, 0);
+
+    INSERT INTO models (platform, model_id, display_name, monthly_token_budget, intelligence_rank, size_label, rpm_limit, rpd_limit, tpm_limit, tpd_limit, enabled) VALUES
+      ('openrouter', 'model-a:free', 'OR A', '', 10, 'Medium', 20, 1000, 10000, NULL, 1),
+      ('openrouter', 'model-b:free', 'OR B', '', 11, 'Medium', 20, 1000, 10000, NULL, 1),
+      ('navy', 'navy-model', 'Navy', '', 12, 'Medium', 20, NULL, 10000, 1000000, 1),
+      ('groq', 'groq-model', 'Groq', '', 13, 'Medium', 30, 14400, 8000, 200000, 1),
+      ('cerebras', 'cb-model', 'Cerebras', '', 14, 'Medium', 30, 2000, 60000, NULL, 1);
+
+    INSERT INTO fallback_config (model_db_id, priority, enabled) SELECT id, id * 10, 1 FROM models;
+  `);
+
+  const utcTestNow = Date.UTC(2026, 11, 26, 12, 0, 0);
+  const beforeUtcMidnight = Date.UTC(2026, 11, 25, 23, 50, 0);
+  const afterUtcMidnight = Date.UTC(2026, 11, 26, 1, 0, 0);
+  capDb.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('openrouter', 'model-a:free', 1, 'request', 1, ?)`).run(beforeUtcMidnight);
+  capDb.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('openrouter', 'model-a:free', 1, 'request', 1, ?)`).run(afterUtcMidnight);
+  capDb.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('groq', 'groq-model', 4, 'tokens', 25000, ?)`).run(beforeUtcMidnight);
+  capDb.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('groq', 'groq-model', 4, 'tokens', 40000, ?)`).run(afterUtcMidnight);
+  capDb.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('navy', 'navy-model', 3, 'tokens', 50000, ?)`).run(afterUtcMidnight);
+
+  const capRes = srv.computeTokenUsage(capDb, utcTestNow);
+  const pByName = (name) => capRes.providers.find((p) => p.platform === name);
+  // OpenRouter: key1 override 50 + key2 default 1000 = 1050 (beats shared pool 1000 * 2 = 2000), uses UTC midnight count (1, not 2)
+  assert.equal(pByName('openrouter').dailyRequestCap, 1050);
+  assert.equal(pByName('openrouter').dailyRequestCapSource, 'key');
+  assert.equal(pByName('openrouter').dailyRequestCapApplied, true);
+  assert.equal(pByName('openrouter').rpdLimit, 1050);
+  assert.equal(pByName('openrouter').rpdUsed, 1);
+  assert.equal(pByName('openrouter').rpdRemaining, 1049);
+  // Navy: default 150,000 clamps model tpd_limit 1,000,000
+  assert.equal(pByName('navy').dailyTokenCap, 150_000);
+  assert.equal(pByName('navy').dailyTokenCapSource, 'default');
+  assert.equal(pByName('navy').dailyTokenCapApplied, true);
+  assert.equal(pByName('navy').tpdLimit, 150_000);
+  assert.equal(pByName('navy').tpdUsed, 50_000);
+  assert.equal(pByName('navy').tpdRemaining, 100_000);
+  // Groq: key override 100,000 clamps model tpd_limit 200,000, uses UTC midnight tokens (40,000, not 65,000)
+  assert.equal(pByName('groq').dailyTokenCap, 100_000);
+  assert.equal(pByName('groq').dailyTokenCapSource, 'key');
+  assert.equal(pByName('groq').dailyTokenCapApplied, true);
+  assert.equal(pByName('groq').dailyTokenBudget, 100_000);
+  assert.equal(pByName('groq').tpdUsed, 40_000);
+  assert.equal(pByName('groq').dailyTokenRemaining, 60_000);
+  // Totals match clamped providers (navy 150k + groq 100k = 250k)
+  assert.equal(capRes.daily.totalDailyTokenBudget, 250_000);
+  assert.equal(capRes.daily.totalDailyTokenRemaining, 160_000);
+  assert.equal(capRes.daily.totalDailyTokenUsedCapped, 90_000);
+  // Cerebras: partial per-key cap on platform without default does NOT clamp uncapped key
+  assert.equal(pByName('cerebras').dailyRequestCapApplied, false);
+  assert.equal(pByName('cerebras').rpdLimit, 4000);
+  assert.deepEqual(pByName('cerebras').partialDailyRequestCap, { cappedKeys: 1, totalKeys: 2, capSum: 500 });
+  capDb.close();
+  console.log('[OK] Provider daily_request_cap / daily_token_cap (override, default, UTC boundary, partial) verified');
+
   console.log('[OK] Token usage, analytics error exclusion, TTFB, dynamic normalization & maker detection verified');
 
   // 4. Live local HTTP integration check

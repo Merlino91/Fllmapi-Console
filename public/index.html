@@ -2059,8 +2059,9 @@
           barEl.classList.remove('hidden');
           const scale = Math.max(totalDailyTok, totalDailyTokRem + totalDailyTokUsedCapped, 1);
           const usedPct = Math.min(100, (totalDailyTokUsedCapped / scale) * 100);
-          const tokBars = pools
-            .filter((p) => p.dailyTokenBudget > 0)
+          const cappedPlatforms = new Set(providers.filter((p) => p.dailyTokenCapApplied).map((p) => p.platform));
+          const poolTokBars = pools
+            .filter((p) => p.dailyTokenBudget > 0 && !cappedPlatforms.has(p.platform))
             .map((p) => {
               const rem = Number(p.dailyTokenRemaining || 0);
               const pct = (rem / scale) * 100;
@@ -2070,6 +2071,18 @@
               return `<div title="${escapeHtml(shortProviderName(p.platform))} (${escapeHtml(p.poolKey)} · ${kindTxt}): ${formatTokens(rem)}/${formatTokens(p.dailyTokenBudget)} tok rimanenti oggi (${formatTokens(p.tpdUsed)} spesi)" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
             })
             .join('');
+          const capTokBars = providers
+            .filter((p) => p.dailyTokenCapApplied && p.dailyTokenBudget > 0)
+            .map((p) => {
+              const rem = Number(p.dailyTokenRemaining || 0);
+              const pct = (rem / scale) * 100;
+              if (pct <= 0) return '';
+              const color = platformColor(p.platform);
+              const srcTxt = p.dailyTokenCapSource === 'key' ? 'Cap chiave UTC' : (p.dailyTokenCapSource === 'env' ? 'Cap env UTC' : 'Cap account UTC');
+              return `<div title="${escapeHtml(shortProviderName(p.platform))} (${srcTxt}): ${formatTokens(rem)}/${formatTokens(p.dailyTokenBudget)} tok rimanenti oggi (${formatTokens(p.tpdUsed)} spesi UTC)" style="width:${pct.toFixed(3)}%;background-color:${color}"></div>`;
+            })
+            .join('');
+          const tokBars = poolTokBars + capTokBars;
           const usedSeg = totalDailyTokUsedCapped > 0
             ? `<div title="${formatTokens(totalDailyTokUsedCapped)} token usati oggi" class="bg-muted-foreground/45" style="width:${usedPct.toFixed(3)}%"></div>`
             : '';
@@ -2096,8 +2109,14 @@
             let tokBadge = '';
             let primaryBarPct = null;
             if (p.tpdLimit != null && p.tpdLimit > 0) {
-              tokHtml = `<span title="Token rimanenti oggi vs limite TPD reale">${`<span class="font-mono text-foreground">${formatTokens(p.tpdRemaining)}</span><span class="mx-0.5">/</span><span class="font-mono">${formatTokens(p.tpdLimit)}</span>`}</span>`;
-              tokBadge = `<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">${p.hasUserOverrides ? 'Utente · TPD' : 'TPD'}</span>`;
+              const tokTitle = p.dailyTokenCapApplied
+                ? `Cap giornaliero account (${p.dailyTokenCapSource === 'key' ? 'chiave' : (p.dailyTokenCapSource === 'env' ? 'env' : 'default')} · reset 00:00 UTC)`
+                : 'Token rimanenti oggi vs limite TPD reale';
+              const badgeTxt = p.dailyTokenCapApplied
+                ? (p.dailyTokenCapSource === 'key' ? 'Key · Cap' : 'Cap/g')
+                : (p.hasUserOverrides ? 'Utente · TPD' : 'TPD');
+              tokHtml = `<span title="${tokTitle}"><span class="font-mono text-foreground">${formatTokens(p.tpdRemaining)}</span><span class="mx-0.5">/</span><span class="font-mono">${formatTokens(p.tpdLimit)}</span></span>`;
+              tokBadge = `<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">${badgeTxt}</span>`;
               primaryBarPct = Math.max(0, Math.min(100, (p.tpdUsed / p.tpdLimit) * 100));
             } else if (p.dailyTokenBudget > 0) {
               const kindLbl = p.dailyTokenKind === 'monthly_paced' ? `Mese/${daysInMonth}g` : 'Stima/g';
@@ -2105,12 +2124,21 @@
               tokBadge = `<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] text-muted-foreground">${kindLbl}</span>`;
               primaryBarPct = Math.max(0, Math.min(100, (p.tpdUsed / p.dailyTokenBudget) * 100));
             } else {
-              tokHtml = `<span class="font-mono text-muted-foreground/80" title="Nessun TPD fisso pubblicato">${p.tpdUsed > 0 ? formatTokens(p.tpdUsed) + ' spesi' : 'TPD N/D'}</span>`;
+              const partialTokNote = p.partialDailyTokenCap
+                ? ` · ${p.partialDailyTokenCap.cappedKeys}/${p.partialDailyTokenCap.totalKeys} chiavi con cap (${formatTokens(p.partialDailyTokenCap.capSum)}/g)`
+                : '';
+              tokHtml = `<span class="font-mono text-muted-foreground/80" title="Nessun TPD fisso pubblicato${partialTokNote}">${p.tpdUsed > 0 ? formatTokens(p.tpdUsed) + ' spesi' : 'TPD N/D'}</span>`;
             }
 
+            const rpdTitle = p.dailyRequestCapApplied
+              ? `Cap richieste account (${p.dailyRequestCapSource === 'key' ? 'chiave' : (p.dailyRequestCapSource === 'env' ? 'env' : 'default')} · reset 00:00 UTC)`
+              : (p.partialDailyRequestCap
+                ? `Richieste oggi · ${p.partialDailyRequestCap.cappedKeys}/${p.partialDailyRequestCap.totalKeys} chiavi con cap (${numFmt.format(p.partialDailyRequestCap.capSum)}/g)`
+                : 'Richieste oggi vs limite RPD');
+            const rpdLabel = p.dailyRequestCapApplied ? 'CAP' : 'RPD';
             const rpdHtml = (p.rpdLimit != null && p.rpdLimit > 0)
-              ? `<span class="font-mono shrink-0" title="Richieste oggi vs limite RPD">${numFmt.format(p.rpdUsed)}/${numFmt.format(p.rpdLimit)} RPD</span>`
-              : `<span class="font-mono shrink-0">${numFmt.format(p.rpdUsed)} req</span>`;
+              ? `<span class="font-mono shrink-0" title="${rpdTitle}">${numFmt.format(p.rpdUsed)}/${numFmt.format(p.rpdLimit)} ${rpdLabel}</span>`
+              : `<span class="font-mono shrink-0" title="${rpdTitle}">${numFmt.format(p.rpdUsed)} req</span>`;
 
             if (primaryBarPct === null && p.rpdLimit != null && p.rpdLimit > 0) {
               primaryBarPct = Math.max(0, Math.min(100, (p.rpdUsed / p.rpdLimit) * 100));

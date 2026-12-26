@@ -202,7 +202,8 @@ import {
   routableKeyIdsForModel,
   formatResetEta,
   formatPausedKeysMessage,
-  isProviderMomentAttributionEnabled
+  isProviderMomentAttributionEnabled,
+  NO_KEY_QUEUE
 } from "../services/router.js";
 import { safeHeaderValue } from "./header-value.js";
 import { logVisionBlocked } from "./vision-gate.js";
@@ -211,15 +212,18 @@ import {
   recordRequest,
   recordTokens,
   setCooldown,
+  capCooldownMs,
   getActiveCooldownsForKeys,
   getCooldownDecisionForLimit,
   getSoonestCooldownExpiry,
   getPausedKeysSummary,
+  summarizePausedRoutes,
   getPaymentRequiredCooldownMs,
   getModelForbiddenCooldownMs,
   learnLimitFromError,
   learnContextWindowFromError,
-  pacificMidnight
+  pacificMidnight,
+  MAX_KEY_CONCURRENCY_WAIT_MS
 } from "../services/ratelimit.js";
 import {
   isRetryableError,
@@ -231,6 +235,7 @@ import {
   isPaymentRequiredError,
   isModelNotFoundError,
   isModelAccessForbiddenError,
+  isBareForbiddenError,
   isAccountSuspendedError,
   isProviderBadRequestError,
   isProviderDegradedError,
@@ -238,26 +243,30 @@ import {
   isModelScopedOverloadError,
   isProviderMomentFailure,
   isContextTooLargeError,
+  isBodySizeLimitError,
   isTimeoutErrorText,
   isStreamTruncatedError,
   isMethodNotAllowedError,
   isHostConnectionError,
-  isKeyScopedFailure
+  isKeyScopedFailure,
+  isAccountScopedModelNotFound
 } from "./error-classify.js";
 import { sanitizeProviderErrorMessage, summarizeAttemptError } from "./error-redaction.js";
 import { benchForTools, clearToolRejections, noteToolRejection, toolCapabilityKey } from "./tool-capability.js";
 import { parseProviderReportedSize } from "./provider-size-parser.js";
 import { checkKeyHealth, markKeyHealthyFromRequest } from "../services/health.js";
 import { noteModelRetirementSignal } from "../services/model-retirement.js";
+import { providerLog } from "./server-logs.js";
 import { getDb, getSetting } from "../db/index.js";
-import { newBreaker, recordBreakerFailure } from "./guardrails.js";
+import { customEndpointKeyIds } from "../services/custom-endpoint.js";
+import { newBreaker, recordBreakerFailure, getFallbackMaxAttempts, DEFAULT_FALLBACK_MAX_ATTEMPTS } from "./guardrails.js";
 import { getRequestTrace, newRequestTrace, runWithRequestTrace } from "./attempt-trace.js";
 import { logRequest, persistRequestAttempts } from "./request-log.js";
-import { withKeyProxy } from "./proxy.js";
+import { withKeyProxy, withModelEgress } from "./proxy.js";
 import { runWithUpstreamWatch } from "./upstream-watch.js";
 import { getEndpointTimeBudgetMs } from "./ttfb-budget.js";
 import { learnOutputCapFromError, learnedOutputCap } from "./output-cap.js";
-const FALLBACK_MAX_RETRIES = 20;
+const FALLBACK_MAX_RETRIES = DEFAULT_FALLBACK_MAX_ATTEMPTS;
 const MODEL_FAILURE_WINDOW_MS = 15 * 60 * 1e3;
 const MODEL_FAILURE_THRESHOLD = 3;
 const MODEL_FAILURE_COOLDOWN_MS = 10 * 60 * 1e3;
@@ -284,9 +293,11 @@ function clearModelFailure(route) {
 function benchKeyAcrossPlatform(route, durationMs, source, skipKeys, reason) {
   let modelIds = [];
   try {
-    modelIds = getDb().prepare(
-      "SELECT model_id FROM models WHERE platform = ? AND enabled = 1 AND (key_id IS NULL OR key_id = ?)"
-    ).all(route.platform, route.keyId).map((r) => r.model_id);
+    const db = getDb();
+    const ownerIds = route.platform === "custom" ? [...customEndpointKeyIds(db, route.keyId)] : [route.keyId];
+    modelIds = db.prepare(
+      `SELECT model_id FROM models WHERE platform = ? AND enabled = 1 AND (key_id IS NULL OR key_id IN (${ownerIds.map(() => "?").join(", ")}))`
+    ).all(route.platform, ...ownerIds).map((r) => r.model_id);
   } catch (dbErr) {
     console.warn(`[FallbackLoop] could not list ${route.platform} models to bench key ${route.keyId}: ${dbErr?.message ?? dbErr}`);
     return;
@@ -306,7 +317,39 @@ function isSharedWallet402Platform(platform) {
 function shouldBenchPaymentRequiredAcrossPlatform(route, err) {
   return isApinexCheckinRequired(route.platform, err) || isSharedWallet402Platform(route.platform);
 }
-function applyCooldownForError(route, err, skipKeys) {
+const KEY_STREAK_WINDOW_MS = 60 * 60 * 1e3;
+const KEY_STREAK_MIN_ERRORS = 5;
+const KEY_STREAK_MIN_MODELS = 3;
+const KEY_STREAK_MIN_SPAN_MS = 10 * 60 * 1e3;
+const keyCreditStreaks = /* @__PURE__ */ new Map();
+const keyForbiddenStreaks = /* @__PURE__ */ new Map();
+function noteKeyStreakFailure(streaks, route, decision, skipKeys, now) {
+  const streak = (streaks.get(route.keyId) ?? []).filter((e) => now - e.at < KEY_STREAK_WINDOW_MS);
+  streak.push({ at: now, modelId: route.modelId });
+  streaks.set(route.keyId, streak);
+  if (streak.length < KEY_STREAK_MIN_ERRORS) return;
+  const models = new Set(streak.map((e) => e.modelId)).size;
+  if (models < KEY_STREAK_MIN_MODELS) return;
+  if (now - streak[0].at < KEY_STREAK_MIN_SPAN_MS) return;
+  streaks.delete(route.keyId);
+  const [verdict, status] = streaks === keyCreditStreaks ? ["is out of credits", "402"] : ["looks banned", "bare 403"];
+  benchKeyAcrossPlatform(
+    route,
+    decision.durationMs,
+    decision.source,
+    skipKeys,
+    `${verdict} (${streak.length} x ${status} on ${models} models, no success)`
+  );
+}
+function clearKeyStreaks(keyId) {
+  keyCreditStreaks.delete(keyId);
+  keyForbiddenStreaks.delete(keyId);
+}
+function resetKeyStreaks() {
+  keyCreditStreaks.clear();
+  keyForbiddenStreaks.clear();
+}
+function applyCooldownForError(route, err, skipKeys, now = Date.now()) {
   const decision = cooldownDecisionForError(route, err);
   setCooldown(route.platform, route.modelId, route.keyId, decision.durationMs, decision.source);
   if (route.platform === "cloudflare") benchCloudflareAccount(route.apiKey, err, decision.durationMs, decision.source);
@@ -320,6 +363,10 @@ function applyCooldownForError(route, err, skipKeys) {
       skipKeys,
       isApinexCheckinRequired(route.platform, err) ? "requires daily website check-in" : "is out of credits (402)"
     );
+  } else if (isPaymentRequiredError(err) && decision.source === "credit") {
+    noteKeyStreakFailure(keyCreditStreaks, route, decision, skipKeys, now);
+  } else if (isBareForbiddenError(err)) {
+    noteKeyStreakFailure(keyForbiddenStreaks, route, decision, skipKeys, now);
   }
   return decision;
 }
@@ -422,12 +469,54 @@ const emptyCompletionStreaks = /* @__PURE__ */ new Map();
 function resetEmptyCompletionStreaks() {
   emptyCompletionStreaks.clear();
 }
+const MODEL_NOT_FOUND_STREAK_LIMIT = 3;
+const MODEL_NOT_FOUND_BENCH_MS = 24 * 60 * 60 * 1e3;
+const modelNotFoundStreaks = /* @__PURE__ */ new Map();
+const keySuccessSeq = /* @__PURE__ */ new Map();
+function resetModelNotFoundStreaks() {
+  modelNotFoundStreaks.clear();
+  keySuccessSeq.clear();
+}
+function isRequestShapeNotFoundError(err) {
+  return /no endpoints found (?:that|matching)\b/i.test(String(err?.message ?? ""));
+}
+const STATED_MISSING_STATUS = /\bapi error (?:404|410)\b|\(http (?:404|410)\)/i;
+const MODEL_MISSING_WORDING = /\b(?:model not found|no model found|unknown model|model does not exist|no such model|no endpoints found for)\b/i;
+function isModelMissingEvidence(err) {
+  if (!isModelNotFoundError(err) || isRequestShapeNotFoundError(err)) return false;
+  if (err?.status === 404 || err?.status === 410) return true;
+  const msg = String(err?.message ?? "");
+  return STATED_MISSING_STATUS.test(msg) || MODEL_MISSING_WORDING.test(msg);
+}
+function noteModelNotFound(route, err, retiredNow) {
+  const nk = `${route.platform}:${route.modelId}:${route.keyId}`;
+  if (retiredNow || !isModelMissingEvidence(err)) {
+    modelNotFoundStreaks.delete(nk);
+    return;
+  }
+  const keySeq = keySuccessSeq.get(route.keyId) ?? 0;
+  const streak = modelNotFoundStreaks.get(nk) ?? { count: 0, keySuccessSeq: keySeq };
+  streak.count++;
+  modelNotFoundStreaks.set(nk, streak);
+  if (streak.count < MODEL_NOT_FOUND_STREAK_LIMIT) return;
+  if (keySeq <= streak.keySuccessSeq) return;
+  modelNotFoundStreaks.delete(nk);
+  const durationMs = capCooldownMs(MODEL_NOT_FOUND_BENCH_MS);
+  setCooldown(route.platform, route.modelId, route.keyId, durationMs, "heuristic");
+  providerLog(
+    "warn",
+    `[FallbackLoop] ${route.platform} ${route.modelId} key ${route.keyId}: model not found ${streak.count} times in a row while the key serves other requests; benched this key on the model for ${Math.round(durationMs / 6e4)} min`,
+    { provider: route.platform, model: route.modelId, event: "model_not_found_bench" }
+  );
+}
 function resetModelFailureWindows() {
   modelFailureTimestamps.clear();
 }
 function clearModelFailureWindows() {
   const count = modelFailureTimestamps.size;
   modelFailureTimestamps.clear();
+  resetKeyStreaks();
+  modelNotFoundStreaks.clear();
   return count;
 }
 function consumeSkipBenchExemption(route, err) {
@@ -436,16 +525,31 @@ function consumeSkipBenchExemption(route, err) {
     emptyCompletionStreaks.delete(key);
     return false;
   }
-  if (err?.skipModelForRequest === true) return true;
+  if (err?.skipModelForRequest === true && err?.reasoningOnly !== true) return true;
   const streak = (emptyCompletionStreaks.get(key) ?? 0) + 1;
   emptyCompletionStreaks.set(key, streak);
   return streak < EMPTY_COMPLETION_STREAK_LIMIT;
 }
+function skipEntranceForRequest(route, state) {
+  if (route.endpointScope) {
+    state.skipModels.add(route.modelDbId);
+    try {
+      const sameRelay = getDb().prepare("SELECT id FROM models WHERE platform = ? AND endpoint_scope = ?").all(route.platform, route.endpointScope);
+      for (const row of sameRelay) state.skipModels.add(row.id);
+    } catch (dbErr) {
+      console.warn(`[FallbackLoop] could not list ${route.platform} models for endpoint ${route.endpointScope}: ${dbErr?.message ?? dbErr}`);
+    }
+  } else if (route.platform === "custom") {
+    state.skipModels.add(route.modelDbId);
+  } else {
+    state.skipPlatforms.add(route.platform);
+  }
+}
 function recordRetryableFailure(route, err, state, now = Date.now()) {
-  if (isModelNotFoundError(err) || isModelAccessForbiddenError(err) && !isKeyScopedFailure(err) || isContextTooLargeError(err) || isModelScopedOverloadError(err) || err?.skipModelForRequest === true) {
+  if (isModelNotFoundError(err) && !isAccountScopedModelNotFound(err) || isModelAccessForbiddenError(err) && !isKeyScopedFailure(err) || isContextTooLargeError(err) || isModelScopedOverloadError(err) || err?.skipModelForRequest === true) {
     state.skipModels.add(route.modelDbId);
   }
-  if (isModelNotFoundError(err) && !route.endpointScope) {
+  if (isModelNotFoundError(err) && !isAccountScopedModelNotFound(err) && !route.endpointScope) {
     const seen = state.modelNotFoundPlatforms.get(route.platform) ?? /* @__PURE__ */ new Set();
     seen.add(route.modelDbId);
     state.modelNotFoundPlatforms.set(route.platform, seen);
@@ -453,8 +557,8 @@ function recordRetryableFailure(route, err, state, now = Date.now()) {
       state.skipPlatforms.add(route.platform);
     }
   }
-  noteModelRetirementSignal(route, err, getRequestTrace());
-  if (isContextTooLargeError(err) || isProviderBadRequestError(err)) {
+  const retiredNow = noteModelRetirementSignal(route, err, getRequestTrace());
+  if ((isContextTooLargeError(err) || isProviderBadRequestError(err)) && !isBodySizeLimitError(err)) {
     const reported = parseProviderReportedSize(route.platform, err?.message);
     if (reported != null) {
       const field = reported.kind === "input" ? "observedInputTokens" : "observedTotalTokens";
@@ -466,19 +570,7 @@ function recordRetryableFailure(route, err, state, now = Date.now()) {
     state.skipPlatforms.add(route.platform);
   }
   if (isMethodNotAllowedError(err)) {
-    if (route.endpointScope) {
-      state.skipModels.add(route.modelDbId);
-      try {
-        const sameRelay = getDb().prepare("SELECT id FROM models WHERE platform = ? AND endpoint_scope = ?").all(route.platform, route.endpointScope);
-        for (const row of sameRelay) state.skipModels.add(row.id);
-      } catch (dbErr) {
-        console.warn(`[FallbackLoop] could not list ${route.platform} models for endpoint ${route.endpointScope}: ${dbErr?.message ?? dbErr}`);
-      }
-    } else if (route.platform === "custom") {
-      state.skipModels.add(route.modelDbId);
-    } else {
-      state.skipPlatforms.add(route.platform);
-    }
+    skipEntranceForRequest(route, state);
     return true;
   }
   if (err?.providerRejection === "request" || err?.providerRejection === "model") {
@@ -486,6 +578,7 @@ function recordRetryableFailure(route, err, state, now = Date.now()) {
     return false;
   }
   if (isContextTooLargeError(err)) {
+    if (isBodySizeLimitError(err)) skipEntranceForRequest(route, state);
     learnLimitFromError(route.modelDbId, err);
     const refusedTokens = Math.max(state.estimatedTotalTokens ?? 0, state.observedTotalTokens ?? 0, state.observedInputTokens ?? 0);
     learnContextWindowFromError(route.modelDbId, err, refusedTokens > 0 ? refusedTokens : void 0);
@@ -502,7 +595,7 @@ function recordRetryableFailure(route, err, state, now = Date.now()) {
     return false;
   }
   if (consumeSkipBenchExemption(route, err)) return true;
-  const decision = applyCooldownForError(route, err, state.skipKeys);
+  const decision = applyCooldownForError(route, err, state.skipKeys, now);
   if (isStreamTruncatedError(err)) {
     const tk = `${route.platform}:${route.modelId}:${route.keyId}`;
     const streak = (truncationStreaks.get(tk) ?? 0) + 1;
@@ -516,6 +609,7 @@ function recordRetryableFailure(route, err, state, now = Date.now()) {
   } else {
     truncationStreaks.delete(`${route.platform}:${route.modelId}:${route.keyId}`);
   }
+  noteModelNotFound(route, err, retiredNow);
   if (state.wantsTools === true && classifyAttemptError(err) === "provider_bad_request") {
     const tk = toolCapabilityKey(route.platform, route.modelId, route.endpointScope);
     const seen = state.toolRejects ??= /* @__PURE__ */ new Set();
@@ -580,12 +674,16 @@ function recordUpstreamSuccess(route, rateLimitTokens, state) {
   recordSuccess(route.modelDbId);
   emptyCompletionStreaks.delete(`${route.platform}:${route.modelId}:${route.keyId}`);
   truncationStreaks.delete(`${route.platform}:${route.modelId}:${route.keyId}`);
+  modelNotFoundStreaks.delete(`${route.platform}:${route.modelId}:${route.keyId}`);
+  keySuccessSeq.set(route.keyId, (keySuccessSeq.get(route.keyId) ?? 0) + 1);
   clearModelFailure(route);
+  clearKeyStreaks(route.keyId);
   markKeyHealthyFromRequest(route.keyId);
 }
 function classifyAttemptError(err) {
   if (isKeyAuthError(err)) return "auth";
   if (isPaymentRequiredError(err)) return "out_of_credits";
+  if (isAccountSuspendedError(err)) return "forbidden";
   if (isDailyQuotaExhaustedError(err)) return "daily_quota_exhausted";
   if (isModelNotFoundError(err)) return "model_not_found";
   if (isModelAccessForbiddenError(err)) return "forbidden";
@@ -674,6 +772,14 @@ function setExhaustionHeaders(res, body, now = Date.now()) {
   if (body.retryAtMs == null) return;
   res.setHeader("Retry-After", String(Math.max(0, Math.ceil((body.retryAtMs - now) / 1e3))));
 }
+function pausedKeysFor(routes) {
+  if (routes) {
+    const paused2 = summarizePausedRoutes(routes);
+    return { paused: paused2, retryAtMs: paused2.soonestResumeAtMs ?? void 0 };
+  }
+  const paused = getPausedKeysSummary();
+  return { paused, retryAtMs: paused.soonestResumeAtMs ?? getSoonestCooldownExpiry() ?? void 0 };
+}
 const UNAVAILABLE_UNTIL_KNOWN_TIME = /* @__PURE__ */ new Set([
   "rate_limited",
   "daily_quota_exhausted",
@@ -761,8 +867,7 @@ function exhaustedRetryError(lastError, maxRetries, ctx) {
     };
   }
   if (attempts.length === 0 || everyAttempt(UNAVAILABLE_UNTIL_KNOWN_TIME)) {
-    const paused = getPausedKeysSummary();
-    const retryAtMs = paused.soonestResumeAtMs ?? getSoonestCooldownExpiry() ?? void 0;
+    const { paused, retryAtMs } = pausedKeysFor(ctx?.pausedRoutes);
     const message = formatPausedKeysMessage(paused.pausedKeyCount, retryAtMs, {
       timedOut: ctx?.timedOut,
       budgetMs: ctx?.budgetMs,
@@ -805,7 +910,7 @@ function classifyRoutingDiagLine(line) {
   const monthlyReasons = l.match(/key\(s\) — (.*)$/)?.[1];
   if (monthlyReasons?.split(", ").every((reason) => /^monthly-budget-cap:\d+$/.test(reason))) return "monthly_budget";
   if (monthlyReasons?.split(", ").some((reason) => TIME_BOUND_REASON.test(reason) && !reason.startsWith("monthly-budget-cap"))) return "time_bound";
-  if (/no provider registered|no enabled\+healthy key|no usable key|decrypt-error|no-resolved-provider|custom-key-mismatch/.test(l)) return "config";
+  if (/no provider registered|no enabled\+healthy key|no usable key|decrypt-error|no-resolved-provider/.test(l)) return "config";
   if (TIME_BOUND_REASON.test(l)) return "time_bound";
   return "other";
 }
@@ -816,6 +921,21 @@ function failoverDeadEndNote(routeErr, strictPinnedModel) {
   const reason = summary ? `: ${/[.!?]$/.test(summary) ? summary : `${summary}.`}` : ".";
   const pin = strictPinnedModel ? ` The request pinned model '${sanitizeProviderErrorMessage(strictPinnedModel)}', so failover only uses providers that serve that model; send model "auto" to let a different model take over.` : "";
   return ` Failover stopped because no other route could take the request${reason}${pin}`;
+}
+function noProviderKeyError() {
+  const mayRecover = getDb().prepare("SELECT 1 FROM api_keys WHERE enabled = 1 AND (status = 'error' OR (status = 'invalid' AND last_healthy_at IS NOT NULL)) LIMIT 1").get() !== void 0;
+  return mayRecover ? { kind: "unavailable", status: 503, type: "service_unavailable", code: "no_providers_configured" } : { kind: "bad_request", status: 400, type: "invalid_request_error", code: "no_providers_configured" };
+}
+function skippedVisionModelsNote(classes) {
+  const count = (cls) => classes.filter((c) => c === cls).length;
+  const reasons = [
+    [count("no_tools"), "without tool support"],
+    [count("no_structured"), "without JSON output support"],
+    [count("too_large"), "too small for this request"]
+  ].filter(([n]) => n > 0);
+  if (reasons.length === 0) return void 0;
+  const total = reasons.reduce((sum, [n]) => sum + n, 0);
+  return `${total} other vision model${total === 1 ? " was" : "s were"} skipped: ${reasons.map(([n, why]) => `${n} ${why}`).join(", ")}.`;
 }
 function routingExhaustionBody(routeErr) {
   const diag = Array.isArray(routeErr?.diagnostics) ? routeErr.diagnostics : [];
@@ -834,10 +954,7 @@ function routingExhaustionBody(routeErr) {
   }
   if (diag.length === 0 || classes.every((c) => c === "config")) {
     return {
-      kind: "unavailable",
-      status: 503,
-      type: "service_unavailable",
-      code: "no_providers_configured",
+      ...noProviderKeyError(),
       message: diag.length === 0 ? "No provider key or enabled model is set up for this request yet. Add keys from more providers in Keys." : "No provider key is set up for any provider that has this model. Add keys from more providers in Keys."
     };
   }
@@ -898,9 +1015,10 @@ function routingExhaustionBody(routeErr) {
     };
   }
   if (classes.some((c) => c === "time_bound") && classes.every((c) => c !== "other")) {
-    const paused = getPausedKeysSummary();
-    const retryAtMs = paused.soonestResumeAtMs ?? getSoonestCooldownExpiry() ?? void 0;
-    const prefix = classes.includes("no_vision") ? "All vision-capable models are rate-limited:" : void 0;
+    const { paused, retryAtMs } = pausedKeysFor(routeErr?.pausedRoutes);
+    const isImageRequest = classes.includes("no_vision");
+    const note = isImageRequest ? skippedVisionModelsNote(classes) : void 0;
+    const prefix = !isImageRequest ? void 0 : note ? "The vision-capable models that fit this request are rate-limited:" : "All vision-capable models are rate-limited:";
     return {
       kind: "rate_limit",
       status: 429,
@@ -910,6 +1028,7 @@ function routingExhaustionBody(routeErr) {
       ...paused.pausedKeyCount > 0 ? { pausedKeyCount: paused.pausedKeyCount, allReturnSameMinute: paused.allReturnSameMinute } : {},
       message: formatPausedKeysMessage(paused.pausedKeyCount, retryAtMs, {
         prefix,
+        note,
         allReturnSameMinute: paused.allReturnSameMinute
       })
     };
@@ -941,7 +1060,7 @@ async function runFallbackLoop(hooks) {
   }
 }
 async function runFallbackLoopAttempts(hooks, trace) {
-  const maxRetries = hooks.maxRetries ?? FALLBACK_MAX_RETRIES;
+  const maxRetries = hooks.maxRetries ?? getFallbackMaxAttempts();
   const baseBudgetMs = hooks.timeBudgetMs ?? getFallbackTimeBudgetMs();
   const attemptSilentMs = hooks.streaming && hooks.abortInFlight ? Math.max(0, hooks.attemptSilentMs ?? getAttemptSilentMs()) : 0;
   const startedAt = Date.now();
@@ -949,6 +1068,7 @@ async function runFallbackLoopAttempts(hooks, trace) {
   let keepaliveTipLogged = false;
   ensureRateLimitHeaderHook();
   const attempts = hooks.attemptLog ?? [];
+  const attemptedRoutes = [];
   const keyOrdinals = /* @__PURE__ */ new Map();
   const keyOrdinal = (route) => {
     const key = `${route.platform}:${route.keyId}`;
@@ -1005,7 +1125,10 @@ async function runFallbackLoopAttempts(hooks, trace) {
         );
         return;
       }
-      let exhaustion = lastError ? exhaustedRetryError(lastError, void 0, { attempts }) : routingExhaustionBody(routeErr);
+      let exhaustion = lastError ? exhaustedRetryError(lastError, void 0, {
+        attempts,
+        pausedRoutes: Array.isArray(routeErr?.pausedRoutes) ? [...attemptedRoutes, ...routeErr.pausedRoutes] : void 0
+      }) : routingExhaustionBody(routeErr);
       if (lastError) {
         const base = exhaustion.message.trimEnd();
         const sep = /[.!?]$/.test(base) ? "" : ".";
@@ -1037,6 +1160,21 @@ async function runFallbackLoopAttempts(hooks, trace) {
     let silentCapFired = false;
     let silentSettled = false;
     try {
+      if (route.waitForSlot) {
+        const budgetLeft = baseBudgetMs > 0 ? baseBudgetMs - (Date.now() - startedAt) : Infinity;
+        const queuedAt = Date.now();
+        const granted = await route.waitForSlot(Math.min(budgetLeft, MAX_KEY_CONCURRENCY_WAIT_MS));
+        if (hooks.clientGone?.()) {
+          console.log(`[FallbackLoop] client disconnected while queued for a concurrency slot \u2014 stopping without dispatching (${attempts.length} failed attempt(s))`);
+          return;
+        }
+        if (!granted) {
+          console.log(`[FallbackLoop] ${route.platform} key ${route.keyId}: no concurrency slot after ${Date.now() - queuedAt}ms`);
+          if (!hooks.state.skipKeys.has(NO_KEY_QUEUE)) attempt--;
+          hooks.state.skipKeys.add(NO_KEY_QUEUE);
+          continue;
+        }
+      }
       if (attempt === 0) {
         initialPlatform = route.platform;
       } else {
@@ -1056,6 +1194,7 @@ async function runFallbackLoopAttempts(hooks, trace) {
         );
         return;
       }
+      attemptedRoutes.push({ platform: route.platform, modelId: route.modelId, keyId: route.keyId });
       let attemptStartedAt = Date.now();
       const traceAttempt = (outcome, err) => {
         trace.records.push({
@@ -1148,7 +1287,7 @@ async function runFallbackLoopAttempts(hooks, trace) {
         } : void 0;
         let outcome;
         try {
-          outcome = await retryHintAls.run(hintBox, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));
+          outcome = await retryHintAls.run(hintBox, () => withModelEgress(route.egress, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })))));
         } catch (err) {
           disarmHedge();
           if (isClientAbortError(err)) {
@@ -1317,16 +1456,23 @@ export {
   FALLBACK_MAX_RETRIES,
   FALLBACK_TIME_BUDGET_SETTING,
   HEDGE_BENCH_MIN_SILENT_FRACTION,
+  KEY_STREAK_MIN_ERRORS,
+  KEY_STREAK_MIN_MODELS,
+  KEY_STREAK_MIN_SPAN_MS,
+  KEY_STREAK_WINDOW_MS,
   MODEL_FAILURE_COOLDOWN_MS,
   MODEL_FAILURE_THRESHOLD,
   MODEL_FAILURE_WINDOW_MS,
+  MODEL_NOT_FOUND_BENCH_MS,
   MODEL_NOT_FOUND_PLATFORM_LIMIT,
+  MODEL_NOT_FOUND_STREAK_LIMIT,
   REASONING_HOLD_MAX_MS,
   STANDARD_FIRST_BYTE_PATIENCE_MS,
   TRUNCATION_BENCH_MS,
   TRUNCATION_STREAK_LIMIT,
   applyCooldownForError,
   classifyAttemptError,
+  clearKeyStreaks,
   clearModelFailureWindows,
   cooldownDecisionForError,
   cooldownForError,
@@ -1344,11 +1490,14 @@ export {
   msUntilNextPacificMidnight,
   msUntilNextUtcMidnight,
   newFallbackState,
+  noProviderKeyError,
   recordAuthFailure,
   recordRetryableFailure,
   recordUpstreamSuccess,
   resetEmptyCompletionStreaks,
+  resetKeyStreaks,
   resetModelFailureWindows,
+  resetModelNotFoundStreaks,
   resetTruncationStreaks,
   routingExhaustionBody,
   runFallbackLoop,
