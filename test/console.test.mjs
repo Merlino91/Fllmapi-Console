@@ -50,6 +50,9 @@ assert.ok(html.includes('id="quota-show-all-switch"') && html.includes('toggleSh
 assert.ok(html.includes('id="cache-status-badge"') && html.includes('renderCacheStatus'), 'Expected Response Cache panel');
 assert.ok(html.includes('id="cache-enabled-switch"') && html.includes('toggleCacheEnabled') && html.includes('flushResponseCache'), 'Expected REST Admin cache controls');
 assert.ok(html.includes('setModelEnabled(') && html.includes('pollKeyQuota(') && html.includes('runModelTest('), 'Expected REST Admin model enable, quota poll, and benchmark model test actions');
+assert.ok(html.includes("QUOTA_PROBE_PLATFORMS = new Set(['openrouter', 'siliconflow', 'voidai'])") && html.includes('via header'), 'Expected Sonda restricted to quotaProbe-capable providers');
+assert.ok(html.indexOf('Cache delle Risposte') < html.indexOf('Quota Live Provider') && html.indexOf('Quota Live Provider') < html.indexOf('Stato Chiavi per Provider'), 'Expected Cache above Quota Live above Stato Chiavi');
+assert.ok(html.includes('toggleQuotaGroup') && html.includes('renderQuotaPoolRow'), 'Expected Quota Live metric merge and collapsible custom group');
 const bareLightContrast = html.match(/(?<!dark:)text-(?:amber|emerald)-[34]00/g);
 assert.equal(bareLightContrast, null, `Unexpected bare dark-only text contrast classes: ${bareLightContrast}`);
 console.log('[OK] public/index.html inline JS, A11y, colors, TTFB, Pareto frontier, Point 1 & Benchmarks UI verified');

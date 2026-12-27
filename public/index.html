@@ -801,45 +801,6 @@
           </section>
         </div>
 
-        <!-- Quota Live Provider (provider_quota_state) -->
-        <section class="rounded-3xl border bg-card overflow-hidden">
-          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <h2 class="flex items-center gap-2 text-sm font-medium">
-                <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>
-                Quota Live Provider
-              </h2>
-              <span id="quota-state-summary" class="rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">0 attive</span>
-            </div>
-            <label class="inline-flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer select-none">
-              <span>Mostra senza quota / scaduti</span>
-              <button type="button" id="quota-show-all-switch" role="switch" aria-checked="false" onclick="toggleShowAllQuotaState()"
-                class="relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer bg-muted border-border"
-                aria-label="Mostra osservazioni senza quota o scadute">
-                <span id="quota-show-all-thumb" class="pointer-events-none block size-4 rounded-full bg-foreground transition-transform translate-x-0.5 mt-0.5"></span>
-              </button>
-            </label>
-          </div>
-          <div class="p-4 overflow-x-auto max-h-[420px] overflow-y-auto">
-            <table class="w-full text-left text-xs tabular-nums">
-              <thead class="sticky top-0 z-10 bg-card border-b text-muted-foreground font-medium">
-                <tr>
-                  <th class="h-8 pr-2">Provider / Pool</th>
-                  <th class="h-8 px-2">Metrica</th>
-                  <th class="h-8 px-2">Residui / Limite</th>
-                  <th class="h-8 px-2">Ritmo 10m &amp; Stima</th>
-                  <th class="h-8 px-2">Osservazione &amp; Reset</th>
-                  <th class="h-8 pl-2 text-right">Sorgente</th>
-                </tr>
-              </thead>
-              <tbody id="quota-state-tbody" class="divide-y">
-                <tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessuna osservazione quota live nel database.</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p id="quota-state-hidden-note" class="hidden px-4 pb-3 text-[11px] text-muted-foreground"></p>
-        </section>
-
         <!-- Response Cache (response_cache + REST Admin live RAM stats) -->
         <section class="rounded-3xl border bg-card overflow-hidden">
           <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3">
@@ -908,6 +869,44 @@
               </table>
             </div>
           </div>
+        </section>
+
+        <!-- Quota Live Provider (provider_quota_state) -->
+        <section class="rounded-3xl border bg-card overflow-hidden">
+          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <h2 class="flex items-center gap-2 text-sm font-medium">
+                <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>
+                Quota Live Provider
+              </h2>
+              <span id="quota-state-summary" class="rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">0 attive</span>
+            </div>
+            <label class="inline-flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer select-none">
+              <span>Mostra senza quota / scaduti</span>
+              <button type="button" id="quota-show-all-switch" role="switch" aria-checked="false" onclick="toggleShowAllQuotaState()"
+                class="relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer bg-muted border-border"
+                aria-label="Mostra osservazioni senza quota o scadute">
+                <span id="quota-show-all-thumb" class="pointer-events-none block size-4 rounded-full bg-foreground transition-transform translate-x-0.5 mt-0.5"></span>
+              </button>
+            </label>
+          </div>
+          <div class="p-4 overflow-x-auto max-h-[420px] overflow-y-auto">
+            <table class="w-full text-left text-xs tabular-nums">
+              <thead class="sticky top-0 z-10 bg-card border-b text-muted-foreground font-medium">
+                <tr>
+                  <th class="h-8 pr-2">Provider / Pool</th>
+                  <th class="h-8 px-2">Residui / Limite</th>
+                  <th class="h-8 px-2">Ritmo 10m &amp; Stima</th>
+                  <th class="h-8 px-2">Osservazione &amp; Reset</th>
+                  <th class="h-8 pl-2 text-right">Sorgente</th>
+                </tr>
+              </thead>
+              <tbody id="quota-state-tbody" class="divide-y">
+                <tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessuna osservazione quota live nel database.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p id="quota-state-hidden-note" class="hidden px-4 pb-3 text-[11px] text-muted-foreground"></p>
         </section>
 
         <!-- Keys Inventory Table -->
@@ -1126,6 +1125,8 @@
     let lastDbPayload = null;
     let adminStatus = { urlConfigured: false, connected: false, reason: null };
     const modelTestState = new Map();
+    const QUOTA_PROBE_PLATFORMS = new Set(['openrouter', 'siliconflow', 'voidai']);
+    const expandedQuotaGroups = new Set();
     let benchScope = localStorage.getItem('fllm_console_bench_scope') || 'all';
     if (!['all', 'chain'].includes(benchScope)) benchScope = 'all';
     let scatterScale = localStorage.getItem('fllm_console_scatter_scale') || 'log';
@@ -2881,12 +2882,20 @@
       if (!data.keys || data.keys.length === 0) {
         keysTbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessuna chiave trovata nel database.</td></tr>';
       } else {
-        const pollTip = adminStatus.connected ? 'Interroga subito l’endpoint saldo/quota della chiave (se supportato dal provider)' : adminDisabledReason();
+        const pollTip = adminStatus.connected ? 'Interroga subito l’endpoint saldo/quota della chiave' : adminDisabledReason();
+        const headerOnlyTip = 'Questo provider non ha un endpoint saldo dedicato: riporta le quote negli header delle chiamate chat (usa il tasto Test in Benchmarks).';
         keysTbody.innerHTML = data.keys.map((k) => {
           const status = k.enabled ? (k.status || 'unknown') : 'disabled';
           const dot = k.enabled ? (STATUS_DOT[status] || STATUS_DOT.unknown) : 'bg-muted-foreground/30';
           const color = platformColor(k.platform);
-          const canPoll = Boolean(adminStatus.connected && k.enabled);
+          const supportsProbe = QUOTA_PROBE_PLATFORMS.has(String(k.platform || '').toLowerCase());
+          const canPoll = Boolean(supportsProbe && adminStatus.connected && k.enabled);
+          const quotaActionHtml = supportsProbe
+            ? `<button type="button" ${canPoll ? '' : 'disabled'} onclick="pollKeyQuota(${Number(k.id)}, this)" title="${escapeHtml(pollTip)}"
+                 class="inline-flex h-6 items-center rounded-md border px-2 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                 Sonda
+               </button>`
+            : `<span class="text-[10px] text-muted-foreground/70 cursor-help" title="${escapeHtml(headerOnlyTip)}">via header</span>`;
           return `
             <tr class="hover:bg-muted/50 transition-colors">
               <td class="py-2 pr-2 font-mono text-muted-foreground">#${escapeHtml(k.id)}</td>
@@ -2904,12 +2913,7 @@
                 </span>
               </td>
               <td class="py-2 px-2 text-right font-mono text-muted-foreground text-[11px]" title="${escapeHtml(k.last_checked_at || '')}">${formatUtcToLocalDateTime(k.last_checked_at)}</td>
-              <td class="py-2 pl-2 text-right">
-                <button type="button" ${canPoll ? '' : 'disabled'} onclick="pollKeyQuota(${Number(k.id)}, this)" title="${escapeHtml(pollTip)}"
-                  class="inline-flex h-6 items-center rounded-md border px-2 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
-                  Sonda
-                </button>
-              </td>
+              <td class="py-2 pl-2 text-right whitespace-nowrap">${quotaActionHtml}</td>
             </tr>
           `;
         }).join('');
@@ -2980,6 +2984,105 @@
       return m > 0 ? `${h}h ${m}m fa` : `${h}h fa`;
     }
 
+    function toggleQuotaGroup(groupKey) {
+      if (expandedQuotaGroups.has(groupKey)) expandedQuotaGroups.delete(groupKey);
+      else expandedQuotaGroups.add(groupKey);
+      renderQuotaState(lastDbPayload?.quotaState);
+    }
+
+    function renderQuotaPoolRow(pool, qs, numFmt, indented = false) {
+      const color = platformColor(pool.platform);
+      const keyMeta = pool.keyId != null ? `#${pool.keyId}${pool.keyLabel ? ' · ' + pool.keyLabel : ''}` : 'account';
+      const metricShort = (m) => (m === 'requests' ? 'req' : m === 'tokens' ? 'tok' : m === 'credits' ? 'cr' : m);
+      const fmtVal = (m, v) => (m === 'tokens' ? formatTokens(v) : numFmt.format(v));
+      const metricOrder = { requests: 0, tokens: 1, credits: 2 };
+      const metrics = pool.metrics.slice().sort((a, b) => (metricOrder[a.metric] ?? 9) - (metricOrder[b.metric] ?? 9) || a.metric.localeCompare(b.metric));
+
+      const quotaLines = metrics.map((m) => {
+        const hasQuota = m.limitValue != null && m.remainingValue != null && m.limitValue > 0;
+        if (!hasQuota) {
+          return `<div class="text-[11px] text-muted-foreground italic">${escapeHtml(metricShort(m.metric))}: non riportata</div>`;
+        }
+        const pct = m.remainingPct ?? Math.round((m.remainingValue / m.limitValue) * 100);
+        const isWarn = Boolean(m.warning || m.status === 'exhausted');
+        const barColor = isWarn ? 'bg-amber-500' : 'bg-emerald-500';
+        return `
+          <div class="space-y-0.5 min-w-[140px]">
+            <div class="flex items-center justify-between gap-2 font-mono text-[11px]">
+              <span class="${isWarn ? 'text-amber-700 dark:text-amber-400 font-semibold' : 'text-foreground'}">${fmtVal(m.metric, m.remainingValue)} / ${fmtVal(m.metric, m.limitValue)} <span class="text-[10px] text-muted-foreground font-normal">${escapeHtml(metricShort(m.metric))}</span></span>
+              <span class="text-muted-foreground text-[10px]">${pct}%</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-muted overflow-hidden">
+              <div class="h-full rounded-full ${barColor}" style="width:${Math.max(0, Math.min(100, pct))}%"></div>
+            </div>
+          </div>`;
+      }).join('');
+
+      const reqM = metrics.find((m) => m.metric === 'requests') || null;
+      const rateParts = [];
+      if (reqM) {
+        rateParts.push(reqM.recentRequests > 0 ? `${reqM.recentRequests} req · ${reqM.ratePerMin}/m` : '0 req (10m)');
+      }
+      let forecastHtml = '';
+      const exhaustedM = metrics.find((m) => m.status === 'exhausted');
+      if (exhaustedM) {
+        forecastHtml = '<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[10px]">Esaurita</span>';
+      } else if (reqM?.estimatedExhaustionAt) {
+        const etaCls = reqM.warning === 'exhausting_soon' ? 'text-amber-700 dark:text-amber-400 font-medium' : 'text-foreground';
+        forecastHtml = `<span class="${etaCls}">Esaur. ~${formatUtcToLocalTime(reqM.estimatedExhaustionAt)}</span>`;
+      } else if (reqM?.status === 'resets_first') {
+        forecastHtml = '<span class="text-emerald-700 dark:text-emerald-400">Reset prima</span>';
+      } else if (reqM?.status === 'insufficient_data') {
+        forecastHtml = `<span class="text-muted-foreground">Dati &lt; ${qs?.minForecastRequests ?? 3} req</span>`;
+      }
+      const rateCell = rateParts.length || forecastHtml
+        ? `<div class="space-y-0.5 font-mono text-[11px]">${rateParts.length ? `<div class="text-muted-foreground">${rateParts.join('')}</div>` : ''}<div>${forecastHtml || '—'}</div></div>`
+        : '<span class="text-muted-foreground">—</span>';
+
+      const freshObs = metrics.slice().sort((a, b) => (a.ageMin ?? Infinity) - (b.ageMin ?? Infinity))[0] || metrics[0];
+      const anyStale = metrics.some((m) => m.stale || m.unavailableReason === 'stale_observation');
+      const allLowConf = !anyStale && metrics.every((m) => m.unavailableReason === 'low_confidence');
+      const statusTags = [];
+      if (anyStale) statusTags.push('<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[9px] font-sans">scaduta</span>');
+      else if (allLowConf) statusTags.push(`<span class="rounded-4xl border px-1.5 py-0.5 text-[9px] font-sans text-muted-foreground">conf ${(freshObs.confidence * 100).toFixed(0)}%</span>`);
+      const nextReset = metrics.map((m) => m.resetAt).filter(Boolean).sort()[0] || null;
+      const obsTip = metrics.map((m) => [m.metric, m.observedAt ? `oss: ${m.observedAt}` : '', m.resetAt ? `reset: ${m.resetAt}` : '', m.notes || ''].filter(Boolean).join(' · ')).join('\n');
+      const obsCell = `
+        <div class="space-y-0.5 font-mono text-[11px]" title="${escapeHtml(obsTip)}">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="text-foreground">${fmtAgeMinutes(freshObs.ageMin)}</span>
+            ${statusTags.join('')}
+          </div>
+          <div class="text-[10px] text-muted-foreground">${nextReset ? 'Reset ' + formatUtcToLocalDateTime(nextReset) : 'Reset N/D'}</div>
+        </div>`;
+
+      const sources = [...new Set(metrics.map((m) => m.source))].join(', ');
+      const maxConf = Math.max(...metrics.map((m) => Number(m.confidence ?? 0)));
+      const confTip = metrics.map((m) => `${m.metric}: ${m.source} (${(m.confidence * 100).toFixed(0)}%, ${m.resetStrategy})`).join('\n');
+      const poolShort = indented && pool.quotaPoolKey.startsWith('custom::') ? pool.quotaPoolKey.slice('custom::'.length) : pool.quotaPoolKey;
+
+      return `
+        <tr class="${indented ? 'bg-muted/20 hover:bg-muted/40' : 'hover:bg-muted/40'} transition-colors">
+          <td class="py-2.5 ${indented ? 'pl-6' : ''} pr-2">
+            ${indented
+              ? `<div class="font-mono text-[11px] text-foreground truncate max-w-[230px]" title="${escapeHtml(pool.quotaPoolKey)}">${escapeHtml(poolShort)}</div>`
+              : `<div class="flex items-center gap-1.5 font-medium">
+                   <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                   <span>${escapeHtml(shortProviderName(pool.platform))}</span>
+                   <span class="text-[10px] font-mono text-muted-foreground">${escapeHtml(keyMeta)}</span>
+                 </div>
+                 <div class="text-[10px] font-mono text-muted-foreground truncate max-w-[220px]" title="${escapeHtml(pool.quotaPoolKey)}">${escapeHtml(pool.quotaPoolKey)}</div>`}
+          </td>
+          <td class="py-2.5 px-2"><div class="space-y-1.5">${quotaLines}</div></td>
+          <td class="py-2.5 px-2">${rateCell}</td>
+          <td class="py-2.5 px-2">${obsCell}</td>
+          <td class="py-2.5 pl-2 text-right font-mono text-[10px] text-muted-foreground" title="${escapeHtml(confTip)}">
+            <div>${escapeHtml(sources)}</div>
+            <div>${(maxConf * 100).toFixed(0)}% conf</div>
+          </td>
+        </tr>`;
+    }
+
     function renderQuotaState(qs) {
       updateQuotaShowAllSwitchUi();
       const summaryEl = document.getElementById('quota-state-summary');
@@ -3019,89 +3122,94 @@
         const emptyMsg = entries.length === 0
           ? 'Nessuna osservazione quota live registrata in provider_quota_state.'
           : 'Tutte le osservazioni attuali sono senza quota o scadute. Attiva "Mostra senza quota / scaduti" per vederle.';
-        tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-muted-foreground">${emptyMsg}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-muted-foreground">${emptyMsg}</td></tr>`;
         return;
       }
 
-      const numFmt = new Intl.NumberFormat('it-IT');
-      tbody.innerHTML = visible.map((e) => {
-        const color = platformColor(e.platform);
-        const keyMeta = e.keyId != null ? `#${e.keyId}${e.keyLabel ? ' · ' + e.keyLabel : ''}` : 'account';
-        const hasQuota = e.limitValue != null && e.remainingValue != null && e.limitValue > 0;
-        const pct = e.remainingPct ?? (hasQuota ? Math.round((e.remainingValue / e.limitValue) * 100) : null);
-        const barColor = e.warning || e.status === 'exhausted' ? 'bg-amber-500' : 'bg-emerald-500';
-        const fmtVal = (v) => (e.metric === 'tokens' ? formatTokens(v) : numFmt.format(v));
+      // 1. Merge multiple metrics (requests / tokens / credits) for the same (platform, keyId, quotaPoolKey) into one row
+      const poolMap = new Map();
+      for (const e of visible) {
+        const pk = `${e.platform}\0${e.keyId ?? ''}\0${e.quotaPoolKey}`;
+        let group = poolMap.get(pk);
+        if (!group) {
+          group = { platform: e.platform, keyId: e.keyId, keyLabel: e.keyLabel, quotaPoolKey: e.quotaPoolKey, metrics: [] };
+          poolMap.set(pk, group);
+        }
+        group.metrics.push(e);
+      }
+      const pools = Array.from(poolMap.values());
 
-        let quotaCell;
-        if (hasQuota) {
-          quotaCell = `
-            <div class="space-y-1 min-w-[125px]">
-              <div class="flex items-center justify-between gap-2 font-mono text-[11px]">
-                <span class="${e.warning || e.status === 'exhausted' ? 'text-amber-700 dark:text-amber-400 font-semibold' : 'text-foreground'}">${fmtVal(e.remainingValue)} / ${fmtVal(e.limitValue)}</span>
-                <span class="text-muted-foreground">${pct}%</span>
-              </div>
-              <div class="w-full h-1.5 rounded-full bg-muted overflow-hidden">
-                <div class="h-full rounded-full ${barColor}" style="width:${Math.max(0, Math.min(100, pct ?? 0))}%"></div>
-              </div>
-            </div>`;
+      // 2. Collapse multiple custom per-model pools sharing the same keyId into one expandable group row
+      const customGroups = new Map();
+      const displayItems = [];
+      for (const p of pools) {
+        if (p.platform === 'custom') {
+          const gk = `custom\0${p.keyId ?? ''}`;
+          let g = customGroups.get(gk);
+          if (!g) {
+            g = { type: 'group', groupKey: gk, platform: p.platform, keyId: p.keyId, keyLabel: p.keyLabel, pools: [] };
+            customGroups.set(gk, g);
+            displayItems.push(g);
+          }
+          g.pools.push(p);
         } else {
-          quotaCell = '<span class="text-muted-foreground italic">Non riportata</span>';
+          displayItems.push({ type: 'pool', pool: p });
         }
+      }
 
-        const rateParts = [];
-        if (e.metric === 'requests') {
-          if (e.recentRequests > 0) rateParts.push(`${e.recentRequests} req · ${e.ratePerMin}/m`);
-          else rateParts.push('0 req (10m)');
+      const numFmt = new Intl.NumberFormat('it-IT');
+      const rowsHtml = [];
+      for (const item of displayItems) {
+        if (item.type === 'pool' || item.pools.length <= 1) {
+          const pool = item.type === 'pool' ? item.pool : item.pools[0];
+          rowsHtml.push(renderQuotaPoolRow(pool, qs, numFmt, false));
+          continue;
         }
-        let forecastHtml = '';
-        if (e.status === 'exhausted') {
-          forecastHtml = '<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[10px]">Esaurita</span>';
-        } else if (e.estimatedExhaustionAt) {
-          const etaCls = e.warning === 'exhausting_soon' ? 'text-amber-700 dark:text-amber-400 font-medium' : 'text-foreground';
-          forecastHtml = `<span class="${etaCls}">Esaur. ~${formatUtcToLocalTime(e.estimatedExhaustionAt)}</span>`;
-        } else if (e.status === 'resets_first') {
-          forecastHtml = '<span class="text-emerald-700 dark:text-emerald-400">Reset prima</span>';
-        } else if (e.status === 'insufficient_data') {
-          forecastHtml = `<span class="text-muted-foreground">Dati &lt; ${qs?.minForecastRequests ?? 3} req</span>`;
-        }
-        const rateCell = rateParts.length || forecastHtml
-          ? `<div class="space-y-0.5 font-mono text-[11px]">${rateParts.length ? `<div class="text-muted-foreground">${rateParts.join('')}</div>` : ''}<div>${forecastHtml || '—'}</div></div>`
-          : '<span class="text-muted-foreground">—</span>';
-
-        const statusTags = [];
-        if (e.stale || e.unavailableReason === 'stale_observation') statusTags.push('<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[9px] font-sans">scaduta</span>');
-        else if (e.unavailableReason === 'low_confidence') statusTags.push(`<span class="rounded-4xl border px-1.5 py-0.5 text-[9px] font-sans text-muted-foreground">conf ${(e.confidence * 100).toFixed(0)}%</span>`);
-        const obsTip = [e.observedAt ? `Osservata: ${e.observedAt}` : '', e.resetAt ? `Reset: ${e.resetAt}` : '', e.notes || ''].filter(Boolean).join('\n');
-        const obsCell = `
-          <div class="space-y-0.5 font-mono text-[11px]" title="${escapeHtml(obsTip)}">
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="text-foreground">${fmtAgeMinutes(e.ageMin)}</span>
-              ${statusTags.join('')}
-            </div>
-            <div class="text-[10px] text-muted-foreground">${e.resetAt ? 'Reset ' + formatUtcToLocalDateTime(e.resetAt) : 'Reset N/D'}</div>
-          </div>`;
-
-        const confTip = `Confidence: ${e.confidence} · Reset strategy: ${e.resetStrategy}${e.notes ? ' · ' + e.notes : ''}`;
-        return `
-          <tr class="hover:bg-muted/40 transition-colors">
+        const isOpen = expandedQuotaGroups.has(item.groupKey);
+        const color = platformColor(item.platform);
+        const keyMeta = item.keyId != null ? `#${item.keyId}${item.keyLabel ? ' · ' + item.keyLabel : ''}` : 'account';
+        const allMetrics = item.pools.flatMap((p) => p.metrics);
+        const minPctPool = allMetrics.filter((m) => m.remainingPct != null).sort((a, b) => a.remainingPct - b.remainingPct)[0] || null;
+        const warnCnt = item.pools.filter((p) => p.metrics.some((m) => m.warning || m.status === 'exhausted')).length;
+        const staleCnt = item.pools.filter((p) => p.metrics.some((m) => m.stale || m.unavailableReason === 'stale_observation')).length;
+        const sumReq10m = item.pools.reduce((acc, p) => acc + Number((p.metrics.find((m) => m.metric === 'requests')?.recentRequests) ?? 0), 0);
+        const freshObs = allMetrics.slice().sort((a, b) => (a.ageMin ?? Infinity) - (b.ageMin ?? Infinity))[0];
+        const summaryPct = minPctPool
+          ? `<span class="font-mono text-[11px] ${warnCnt > 0 ? 'text-amber-700 dark:text-amber-400 font-semibold' : 'text-foreground'}">min ${minPctPool.remainingPct}%</span>`
+          : '<span class="text-muted-foreground italic text-[11px]">Non riportata</span>';
+        const badges = [];
+        if (warnCnt > 0) badges.push(`<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[9px]">${warnCnt} alert</span>`);
+        if (staleCnt > 0) badges.push(`<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[9px]">${staleCnt} scad.</span>`);
+        const encodedGk = escapeHtml(JSON.stringify(item.groupKey));
+        rowsHtml.push(`
+          <tr class="hover:bg-muted/40 transition-colors cursor-pointer" onclick="toggleQuotaGroup(${encodedGk})">
             <td class="py-2.5 pr-2">
               <div class="flex items-center gap-1.5 font-medium">
                 <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-                <span>${escapeHtml(shortProviderName(e.platform))}</span>
+                <span>${escapeHtml(shortProviderName(item.platform))}</span>
                 <span class="text-[10px] font-mono text-muted-foreground">${escapeHtml(keyMeta)}</span>
+                <span class="rounded-4xl border px-1.5 py-0.2 text-[10px] font-mono text-muted-foreground">${item.pools.length} modelli</span>
               </div>
-              <div class="text-[10px] font-mono text-muted-foreground truncate max-w-[220px]" title="${escapeHtml(e.quotaPoolKey)}">${escapeHtml(e.quotaPoolKey)}</div>
+              <div class="text-[10px] text-muted-foreground mt-0.5">${isOpen ? 'Clicca per richiudere ▴' : 'Clicca per espandere tutti i modelli ▾'}</div>
             </td>
-            <td class="py-2.5 px-2 font-mono text-[11px] text-muted-foreground">${escapeHtml(e.metric)}</td>
-            <td class="py-2.5 px-2">${quotaCell}</td>
-            <td class="py-2.5 px-2">${rateCell}</td>
-            <td class="py-2.5 px-2">${obsCell}</td>
-            <td class="py-2.5 pl-2 text-right font-mono text-[10px] text-muted-foreground" title="${escapeHtml(confTip)}">
-              <div>${escapeHtml(e.source)}</div>
-              <div>${(e.confidence * 100).toFixed(0)}% conf</div>
+            <td class="py-2.5 px-2">${summaryPct}</td>
+            <td class="py-2.5 px-2 font-mono text-[11px] text-muted-foreground">${sumReq10m > 0 ? `${sumReq10m} req (10m)` : '0 req (10m)'}</td>
+            <td class="py-2.5 px-2 font-mono text-[11px]">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-foreground">${freshObs ? fmtAgeMinutes(freshObs.ageMin) : '—'}</span>
+                ${badges.join('')}
+              </div>
             </td>
-          </tr>`;
-      }).join('');
+            <td class="py-2.5 pl-2 text-right font-mono text-[10px] text-muted-foreground">${isOpen ? '▴' : '▾'}</td>
+          </tr>
+        `);
+        if (isOpen) {
+          for (const p of item.pools) {
+            rowsHtml.push(renderQuotaPoolRow(p, qs, numFmt, true));
+          }
+        }
+      }
+      tbody.innerHTML = rowsHtml.join('');
     }
 
     function renderCacheStatus(cs) {
