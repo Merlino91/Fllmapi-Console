@@ -17,6 +17,110 @@ const BENCHMARKS_TTL_MS = 24 * 60 * 60 * 1000; // 24h cache TTL
 // Session secret derived from env or generated securely
 const SESSION_SECRET = process.env.SESSION_SECRET || process.env.ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
 const MASTER_PASSWORD = process.env.CONSOLE_PASSWORD || null;
+const FREELLMAPI_ADMIN_URL = (process.env.FREELLMAPI_ADMIN_URL || process.env.FREELLMAPI_URL || '').trim().replace(/\/+$/, '');
+
+// Server-side-only FreeLLMAPI dashboard session tokens (keyed by Console session sid; never sent to browser)
+const adminSessions = new Map();
+const adminLastError = new Map();
+
+function getAdminStatus(authUser) {
+  if (!FREELLMAPI_ADMIN_URL) {
+    return { urlConfigured: false, connected: false, reason: 'FREELLMAPI_ADMIN_URL non configurata (modalità sola lettura SQLite)' };
+  }
+  const sid = authUser?.sid;
+  if (sid && adminSessions.has(sid)) {
+    return { urlConfigured: true, connected: true, reason: null };
+  }
+  const lastErr = sid ? adminLastError.get(sid) : null;
+  return {
+    urlConfigured: true,
+    connected: false,
+    reason: lastErr || 'Effettua login con email e password FreeLLMAPI per abilitare la REST Admin',
+  };
+}
+
+async function loginFreeLlmApiAdmin(email, password) {
+  if (!FREELLMAPI_ADMIN_URL || !email || !password) {
+    return { ok: false, error: 'URL o credenziali mancanti' };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10_000);
+  try {
+    const res = await fetch(`${FREELLMAPI_ADMIN_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+      signal: ctrl.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.token) {
+      return { ok: true, token: String(data.token) };
+    }
+    return { ok: false, error: data?.error?.message || data?.error || `HTTP ${res.status}` };
+  } catch (err) {
+    return { ok: false, error: err?.name === 'AbortError' ? 'Timeout connessione REST Admin' : String(err?.message || err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function logoutFreeLlmApiAdmin(sid) {
+  if (!sid) return;
+  const entry = adminSessions.get(sid);
+  adminSessions.delete(sid);
+  adminLastError.delete(sid);
+  if (!entry?.token || !FREELLMAPI_ADMIN_URL) return;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5_000);
+  try {
+    await fetch(`${FREELLMAPI_ADMIN_URL}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${entry.token}` },
+      signal: ctrl.signal,
+    });
+  } catch {} finally {
+    clearTimeout(timer);
+  }
+}
+
+async function adminFetch(authUser, method, apiPath, body = null, timeoutMs = 15_000) {
+  if (!FREELLMAPI_ADMIN_URL) {
+    return { ok: false, status: 503, error: 'FREELLMAPI_ADMIN_URL non configurata' };
+  }
+  const sid = authUser?.sid;
+  const entry = sid ? adminSessions.get(sid) : null;
+  if (!entry?.token) {
+    return { ok: false, status: 401, adminSessionExpired: true, error: 'Sessione REST Admin non attiva. Rifai login con email e password FreeLLMAPI.' };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const opts = {
+      method,
+      headers: { Authorization: `Bearer ${entry.token}` },
+      signal: ctrl.signal,
+    };
+    if (body !== null && body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(`${FREELLMAPI_ADMIN_URL}${apiPath}`, opts);
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      adminSessions.delete(sid);
+      adminLastError.set(sid, 'Sessione FreeLLMAPI scaduta. Rifai login.');
+      return { ok: false, status: 401, adminSessionExpired: true, error: 'Sessione FreeLLMAPI scaduta. Rifai login.' };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: data?.error?.message || data?.error || `HTTP ${res.status}`, data };
+    }
+    return { ok: true, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 502, error: err?.name === 'AbortError' ? 'Timeout richiesta verso FreeLLMAPI' : String(err?.message || err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const DEFAULT_CONFIG = {
   waitAndRetryRpm: true,
@@ -170,11 +274,13 @@ function verifyPassword(password, stored) {
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
-function createSessionToken(email) {
-  const payload = Buffer.from(JSON.stringify({
+function createSessionToken(email, sid = null) {
+  const obj = {
     email,
     exp: Date.now() + 7 * 24 * 3600 * 1000 // 7 days valid
-  })).toString('base64url');
+  };
+  if (sid) obj.sid = sid;
+  const payload = Buffer.from(JSON.stringify(obj)).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
@@ -1754,6 +1860,7 @@ export function computeQuotaState(db, nowMs = Date.now()) {
 
   // Recent 10m request counts per platform::pool (mirrors FreeLLMAPI quota-outlook.ts pool aggregation)
   const recentByPlatformPool = new Map();
+  const localPoolMeta = new Map();
   try {
     const rluCols = getTableColumns(db, 'rate_limit_usage');
     if (rluCols.has('platform') && rluCols.has('kind') && rluCols.has('created_at_ms')) {
@@ -1771,6 +1878,33 @@ export function computeQuotaState(db, nowMs = Date.now()) {
         const pool = inferPoolForPlatform(r.platform, r.model_id);
         const ppKey = `${r.platform}\0${pool}`;
         recentByPlatformPool.set(ppKey, (recentByPlatformPool.get(ppKey) ?? 0) + cnt);
+        localPoolMeta.set(ppKey, { platform: String(r.platform), pool });
+      }
+    }
+  } catch {}
+  // Also include recent successful calls from requests (covers platforms like agnes outside rate_limit_usage headers)
+  try {
+    const reqCols = getTableColumns(db, 'requests');
+    if (reqCols.has('platform') && reqCols.has('created_at') && reqCols.has('status')) {
+      const sqliteUtc = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+      const sinceSql = sqliteUtc(nowMs - QUOTA_OBSERVATION_WINDOW_MS);
+      const nowSql = sqliteUtc(nowMs);
+      const selModel = reqCols.has('model_id') ? 'model_id' : "'' AS model_id";
+      const rows = db.prepare(`
+        SELECT platform, ${selModel}, COUNT(*) AS cnt
+        FROM requests
+        WHERE created_at >= ? AND datetime(created_at) >= ? AND datetime(created_at) <= ?
+          AND status = 'success'
+        GROUP BY platform${reqCols.has('model_id') ? ', model_id' : ''}
+      `).all(sinceSql, sinceSql, nowSql);
+      for (const r of rows) {
+        const cnt = Number(r.cnt ?? 0);
+        if (!cnt) continue;
+        const pool = inferPoolForPlatform(r.platform, r.model_id);
+        const ppKey = `${r.platform}\0${pool}`;
+        const prev = recentByPlatformPool.get(ppKey) ?? 0;
+        if (cnt > prev) recentByPlatformPool.set(ppKey, cnt);
+        localPoolMeta.set(ppKey, { platform: String(r.platform), pool });
       }
     }
   } catch {}
@@ -1879,6 +2013,39 @@ export function computeQuotaState(db, nowMs = Date.now()) {
     };
   });
 
+  // Add local-traffic-only pools (e.g. Agnes AI) that have no row in provider_quota_state
+  const seenRequestPools = new Set(entries.filter((e) => e.metric === 'requests').map((e) => `${e.platform}\0${e.quotaPoolKey}`));
+  for (const [ppKey, meta] of localPoolMeta.entries()) {
+    if (seenRequestPools.has(ppKey)) continue;
+    const cnt = recentByPlatformPool.get(ppKey) ?? 0;
+    if (cnt <= 0) continue;
+    unknownCount += 1;
+    entries.push({
+      platform: meta.platform,
+      keyId: null,
+      keyLabel: null,
+      quotaPoolKey: meta.pool,
+      metric: 'requests',
+      limitValue: null,
+      remainingValue: null,
+      remainingPct: null,
+      resetAt: null,
+      resetStrategy: 'unknown',
+      source: 'local_traffic',
+      confidence: 0,
+      notes: 'Solo traffico locale negli ultimi 10m (il provider non espone header quota)',
+      observedAt: null,
+      ageMin: null,
+      stale: false,
+      unavailableReason: 'quota_not_reported',
+      recentRequests: cnt,
+      ratePerMin: Math.round((cnt / QUOTA_OBSERVATION_WINDOW_MIN) * 100) / 100,
+      estimatedExhaustionAt: null,
+      status: 'unknown',
+      warning: null,
+    });
+  }
+
   const statusRank = (e) => {
     if (e.warning) return 0;
     if (e.status === 'exhausted') return 0;
@@ -1890,13 +2057,105 @@ export function computeQuotaState(db, nowMs = Date.now()) {
   entries.sort((a, b) =>
     statusRank(a) - statusRank(b)
     || (a.remainingPct ?? 101) - (b.remainingPct ?? 101)
+    || (b.recentRequests ?? 0) - (a.recentRequests ?? 0)
     || a.platform.localeCompare(b.platform)
     || a.quotaPoolKey.localeCompare(b.quotaPoolKey)
     || a.metric.localeCompare(b.metric));
 
   return {
+    source: 'sqlite',
+    generatedAt: null,
     windowMinutes: QUOTA_OBSERVATION_WINDOW_MIN,
     minForecastRequests: QUOTA_MIN_FORECAST_REQUESTS,
+    totalEntries: entries.length,
+    activeEntries,
+    warningCount,
+    staleCount,
+    unknownCount,
+    entries,
+  };
+}
+
+export function mergeQuotaOutlook(quotaState, outlook) {
+  if (!quotaState || !outlook || !Array.isArray(outlook.pools)) return quotaState;
+  const entries = quotaState.entries.map((e) => ({ ...e }));
+  const byPool = new Map();
+  for (const e of entries) {
+    if (e.metric === 'requests') {
+      const k = `${e.platform}\0${e.quotaPoolKey}`;
+      if (!byPool.has(k)) byPool.set(k, []);
+      byPool.get(k).push(e);
+    }
+  }
+  for (const pool of outlook.pools) {
+    if (!pool?.platform || !pool?.pool) continue;
+    const k = `${pool.platform}\0${pool.pool}`;
+    const matches = byPool.get(k);
+    if (matches && matches.length > 0) {
+      for (const e of matches) {
+        if (pool.recentRequestCount != null) e.recentRequests = Number(pool.recentRequestCount);
+        if (pool.ratePerMin != null) e.ratePerMin = Number(pool.ratePerMin);
+        if (pool.estimatedExhaustionAt !== undefined) e.estimatedExhaustionAt = pool.estimatedExhaustionAt;
+        if (pool.status && e.unavailableReason === null) e.status = pool.status;
+        if (pool.warning !== undefined && e.unavailableReason === null) e.warning = pool.warning;
+      }
+    } else {
+      entries.push({
+        platform: String(pool.platform),
+        keyId: null,
+        keyLabel: null,
+        quotaPoolKey: String(pool.pool),
+        metric: 'requests',
+        limitValue: pool.limit != null ? Number(pool.limit) : null,
+        remainingValue: pool.remaining != null ? Number(pool.remaining) : null,
+        remainingPct: pool.remainingPct != null ? Number(pool.remainingPct) : null,
+        resetAt: pool.resetAt ? normalizeResetIso(pool.resetAt) : null,
+        resetStrategy: 'unknown',
+        source: pool.limit != null ? 'quota_outlook' : 'local_traffic',
+        confidence: pool.limit != null ? 0.9 : 0,
+        notes: pool.limit != null ? 'Da /api/fallback/quota-forecast' : 'Nessun header quota esposto dal provider',
+        observedAt: pool.observedAt ? normalizeResetIso(pool.observedAt) : null,
+        ageMin: null,
+        stale: pool.unavailableReason === 'stale_observation',
+        unavailableReason: pool.unavailableReason ?? null,
+        recentRequests: Number(pool.recentRequestCount ?? 0),
+        ratePerMin: pool.ratePerMin != null ? Number(pool.ratePerMin) : 0,
+        estimatedExhaustionAt: pool.estimatedExhaustionAt ?? null,
+        status: String(pool.status || 'unknown'),
+        warning: pool.warning ?? null,
+      });
+    }
+  }
+  let activeEntries = 0;
+  let warningCount = 0;
+  let staleCount = 0;
+  let unknownCount = 0;
+  for (const e of entries) {
+    if (e.unavailableReason === 'quota_not_reported') unknownCount += 1;
+    else if (e.unavailableReason === 'stale_observation') staleCount += 1;
+    else activeEntries += 1;
+    if (e.warning) warningCount += 1;
+  }
+  const statusRank = (e) => {
+    if (e.warning) return 0;
+    if (e.status === 'exhausted') return 0;
+    if (e.unavailableReason === null) return 1;
+    if (e.unavailableReason === 'reset_not_reported' || e.unavailableReason === 'low_confidence') return 2;
+    if (e.unavailableReason === 'stale_observation') return 3;
+    return 4;
+  };
+  entries.sort((a, b) =>
+    statusRank(a) - statusRank(b)
+    || (a.remainingPct ?? 101) - (b.remainingPct ?? 101)
+    || (b.recentRequests ?? 0) - (a.recentRequests ?? 0)
+    || a.platform.localeCompare(b.platform)
+    || a.quotaPoolKey.localeCompare(b.quotaPoolKey)
+    || a.metric.localeCompare(b.metric));
+  return {
+    source: 'rest_admin',
+    generatedAt: outlook.generatedAt || null,
+    windowMinutes: Number(outlook.observationWindowMinutes ?? quotaState.windowMinutes ?? QUOTA_OBSERVATION_WINDOW_MIN),
+    minForecastRequests: Number(outlook.minimumRequests ?? quotaState.minForecastRequests ?? QUOTA_MIN_FORECAST_REQUESTS),
     totalEntries: entries.length,
     activeEntries,
     warningCount,
@@ -2037,10 +2296,11 @@ export function computeDisabledModels(db) {
   try {
     const modelCols = getTableColumns(db, 'models');
     if (modelCols.has('platform') && modelCols.has('model_id') && modelCols.has('enabled')) {
+      const selId = modelCols.has('id') ? 'id AS model_db_id' : 'NULL AS model_db_id';
       const selDisplay = modelCols.has('display_name') ? 'display_name' : 'model_id AS display_name';
       const selSize = modelCols.has('size_label') ? 'size_label' : "'' AS size_label";
       const disabledRows = db.prepare(`
-        SELECT platform, model_id, ${selDisplay}, ${selSize}
+        SELECT ${selId}, platform, model_id, ${selDisplay}, ${selSize}
         FROM models
         WHERE enabled = 0
         ORDER BY platform ASC, model_id ASC
@@ -2048,6 +2308,7 @@ export function computeDisabledModels(db) {
       for (const r of disabledRows) {
         const key = `${r.platform}\0${r.model_id}`;
         merged.set(key, {
+          modelDbId: r.model_db_id != null ? Number(r.model_db_id) : null,
           platform: String(r.platform),
           modelId: String(r.model_id),
           displayName: String(r.display_name || r.model_id),
@@ -2082,6 +2343,7 @@ export function computeDisabledModels(db) {
         const category = source === 'upstream_eol' ? 'retiredUpstream' : 'userDeleted';
         const prev = merged.get(key);
         merged.set(key, {
+          modelDbId: prev?.modelDbId ?? null,
           platform: String(r.platform),
           modelId: String(r.model_id),
           displayName: prev?.displayName || String(r.model_id),
@@ -3401,6 +3663,7 @@ function matchModelsWithBenchmarks(dbModels, snapshot) {
     };
 
     return {
+      modelDbId: m.modelDbId ?? null,
       platform: m.platform,
       modelId: m.modelId,
       displayName: m.displayName || matched?.displayName || m.modelId,
@@ -3450,7 +3713,7 @@ function matchModelsWithBenchmarks(dbModels, snapshot) {
 const server = http.createServer((req, res) => {
   // CORS Headers
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') {
@@ -3487,10 +3750,20 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && url.pathname === '/api/auth/me') {
     const user = getAuthUser(req);
     if (user) {
-      sendJson(200, { authenticated: true, email: user.email });
+      sendJson(200, { authenticated: true, email: user.email, adminStatus: getAdminStatus(user) });
     } else {
-      sendJson(200, { authenticated: false });
+      sendJson(200, { authenticated: false, adminStatus: { urlConfigured: Boolean(FREELLMAPI_ADMIN_URL), connected: false, reason: null } });
     }
+    return;
+  }
+
+  // 3b. Logout (POST /api/auth/logout)
+  if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
+    const user = getAuthUser(req);
+    if (user?.sid) {
+      logoutFreeLlmApiAdmin(user.sid).catch(() => {});
+    }
+    sendJson(200, { success: true });
     return;
   }
 
@@ -3498,15 +3771,24 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/auth/login') {
     let body = '';
     req.on('data', chunk => { body += chunk; });
-    req.on('end', () => {
+    req.on('end', async () => {
       try {
         const { email, password } = JSON.parse(body || '{}');
 
-        // Opzione A: Master Password via env
+        // Opzione A: Master Password via env (modalità sola lettura SQLite)
         if (MASTER_PASSWORD && password === MASTER_PASSWORD) {
           const token = createSessionToken(email || 'admin');
           console.log('[Console Auth] Accesso riuscito via CONSOLE_PASSWORD');
-          sendJson(200, { success: true, token, email: email || 'admin' });
+          sendJson(200, {
+            success: true,
+            token,
+            email: email || 'admin',
+            adminStatus: {
+              urlConfigured: Boolean(FREELLMAPI_ADMIN_URL),
+              connected: false,
+              reason: FREELLMAPI_ADMIN_URL ? 'Accesso via CONSOLE_PASSWORD: REST Admin non autenticata' : 'FREELLMAPI_ADMIN_URL non configurata (sola lettura SQLite)',
+            },
+          });
           return;
         }
 
@@ -3534,9 +3816,29 @@ const server = http.createServer((req, res) => {
         if (typeof db.close === 'function') db.close();
 
         if (userRow && verifyPassword(password, userRow.password_hash)) {
-          const token = createSessionToken(userRow.email);
+          let sid = null;
+          let adminStatus = {
+            urlConfigured: Boolean(FREELLMAPI_ADMIN_URL),
+            connected: false,
+            reason: 'FREELLMAPI_ADMIN_URL non configurata (modalità sola lettura SQLite)',
+          };
+          if (FREELLMAPI_ADMIN_URL) {
+            sid = crypto.randomBytes(16).toString('hex');
+            const loginRes = await loginFreeLlmApiAdmin(userRow.email, password);
+            if (loginRes.ok) {
+              adminSessions.set(sid, { token: loginRes.token, email: userRow.email, createdAt: Date.now() });
+              adminLastError.delete(sid);
+              adminStatus = { urlConfigured: true, connected: true, reason: null };
+              console.log(`[Console Admin] Sessione REST Admin collegata per ${userRow.email}`);
+            } else {
+              adminLastError.set(sid, loginRes.error || 'Login REST Admin non riuscito');
+              adminStatus = { urlConfigured: true, connected: false, reason: loginRes.error || 'Login REST Admin non riuscito' };
+              console.warn(`[Console Admin] Impossibile collegare REST Admin: ${loginRes.error}`);
+            }
+          }
+          const token = createSessionToken(userRow.email, sid);
           console.log(`[Console Auth] Login riuscito per ${userRow.email} usando credenziali FreeLLMAPI`);
-          sendJson(200, { success: true, token, email: userRow.email });
+          sendJson(200, { success: true, token, email: userRow.email, adminStatus });
           return;
         }
 
@@ -3591,11 +3893,112 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // 7. GET /api/database (protetto)
+  // 7. GET /api/database (protetto, arricchito con REST Admin se connessa)
   if (req.method === 'GET' && url.pathname === '/api/database') {
     const range = url.searchParams.get('range') || '24h';
     const tzOffsetMin = parseInt(url.searchParams.get('tzOffset') || '0', 10) || 0;
-    sendJson(200, queryDatabase({ range, tzOffsetMin }));
+    (async () => {
+      const payload = queryDatabase({ range, tzOffsetMin });
+      let adminStatus = getAdminStatus(authUser);
+      if (adminStatus.connected) {
+        const [cacheRes, outlookRes] = await Promise.allSettled([
+          adminFetch(authUser, 'GET', '/api/cache/stats', null, 3000),
+          adminFetch(authUser, 'GET', '/api/fallback/quota-forecast', null, 3000),
+        ]);
+        if (cacheRes.status === 'fulfilled' && cacheRes.value.ok) {
+          payload.cacheStatus = { ...payload.cacheStatus, live: cacheRes.value.data };
+        }
+        if (outlookRes.status === 'fulfilled' && outlookRes.value.ok) {
+          payload.quotaState = mergeQuotaOutlook(payload.quotaState, outlookRes.value.data);
+        }
+        adminStatus = getAdminStatus(authUser);
+      }
+      sendJson(200, { ...payload, adminStatus });
+    })().catch((err) => sendJson(500, { error: 'Errore database', details: err.message }));
+    return;
+  }
+
+  // 7b. REST Admin Bridge: Cache Stats / Toggle / Flush
+  if (req.method === 'GET' && url.pathname === '/api/admin/cache/stats') {
+    (async () => {
+      const r = await adminFetch(authUser, 'GET', '/api/cache/stats');
+      if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+      sendJson(200, r.data);
+    })().catch((err) => sendJson(500, { error: err.message }));
+    return;
+  }
+  if (req.method === 'PUT' && url.pathname === '/api/admin/cache/config') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const parsed = JSON.parse(body || '{}');
+        if (typeof parsed.enabled !== 'boolean' && parsed.enabled !== null) {
+          sendJson(400, { error: 'Campo `enabled` richiesto (boolean o null)' });
+          return;
+        }
+        const r = await adminFetch(authUser, 'PUT', '/api/cache/config', { enabled: parsed.enabled });
+        if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+        sendJson(200, r.data);
+      } catch (err) {
+        sendJson(400, { error: 'JSON non valido', details: err.message });
+      }
+    });
+    return;
+  }
+  if (req.method === 'DELETE' && url.pathname === '/api/admin/cache') {
+    (async () => {
+      const r = await adminFetch(authUser, 'DELETE', '/api/cache');
+      if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+      sendJson(200, r.data);
+    })().catch((err) => sendJson(500, { error: err.message }));
+    return;
+  }
+
+  // 7c. REST Admin Bridge: Toggle models.enabled (PATCH /api/models/:id)
+  const adminModelMatch = url.pathname.match(/^\/api\/admin\/models\/(\d+)$/);
+  if (req.method === 'PATCH' && adminModelMatch) {
+    const modelId = Number(adminModelMatch[1]);
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const parsed = JSON.parse(body || '{}');
+        if (typeof parsed.enabled !== 'boolean') {
+          sendJson(400, { error: 'Campo `enabled` (boolean) richiesto' });
+          return;
+        }
+        const r = await adminFetch(authUser, 'PATCH', `/api/models/${modelId}`, { enabled: parsed.enabled });
+        if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+        sendJson(200, r.data);
+      } catch (err) {
+        sendJson(400, { error: 'JSON non valido', details: err.message });
+      }
+    });
+    return;
+  }
+
+  // 7d. REST Admin Bridge: Single model test (POST /api/models/:id/test)
+  const adminModelTestMatch = url.pathname.match(/^\/api\/admin\/models\/(\d+)\/test$/);
+  if (req.method === 'POST' && adminModelTestMatch) {
+    const modelId = Number(adminModelTestMatch[1]);
+    (async () => {
+      const r = await adminFetch(authUser, 'POST', `/api/models/${modelId}/test`, null, 60_000);
+      if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+      sendJson(200, r.data);
+    })().catch((err) => sendJson(500, { error: err.message }));
+    return;
+  }
+
+  // 7e. REST Admin Bridge: Force key quota poll (POST /api/health/quota/:keyId)
+  const adminQuotaPollMatch = url.pathname.match(/^\/api\/admin\/quota\/(\d+)\/poll$/);
+  if (req.method === 'POST' && adminQuotaPollMatch) {
+    const keyId = Number(adminQuotaPollMatch[1]);
+    (async () => {
+      const r = await adminFetch(authUser, 'POST', `/api/health/quota/${keyId}`, null, 20_000);
+      if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+      sendJson(200, r.data);
+    })().catch((err) => sendJson(500, { error: err.message }));
     return;
   }
 
@@ -3606,7 +4009,7 @@ const server = http.createServer((req, res) => {
       const dbModels = dbData.tokenUsage?.models || [];
       const { snapshot, stale, error } = await ensureBenchmarksSnapshot(false);
       const payload = matchModelsWithBenchmarks(dbModels, snapshot);
-      sendJson(200, { ...payload, stale, error, connected: dbData.connected });
+      sendJson(200, { ...payload, stale, error, connected: dbData.connected, adminStatus: getAdminStatus(authUser) });
     })().catch((err) => sendJson(500, { error: 'Errore benchmarks', details: err.message }));
     return;
   }

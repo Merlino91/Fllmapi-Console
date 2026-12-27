@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import vm from 'node:vm';
@@ -46,6 +48,8 @@ assert.ok(html.includes('id="catalog-status-badge"') && html.includes('renderCat
 assert.ok(html.includes('id="disabled-models-toggle"') && html.includes('aria-expanded="false"') && html.includes('renderDisabledModels'), 'Expected collapsed-by-default Spenti / Ritirati section');
 assert.ok(html.includes('id="quota-show-all-switch"') && html.includes('toggleShowAllQuotaState') && html.includes('renderQuotaState'), 'Expected Quota Live Provider panel and switch');
 assert.ok(html.includes('id="cache-status-badge"') && html.includes('renderCacheStatus'), 'Expected Response Cache panel');
+assert.ok(html.includes('id="cache-enabled-switch"') && html.includes('toggleCacheEnabled') && html.includes('flushResponseCache'), 'Expected REST Admin cache controls');
+assert.ok(html.includes('setModelEnabled(') && html.includes('pollKeyQuota(') && html.includes('runModelTest('), 'Expected REST Admin model enable, quota poll, and benchmark model test actions');
 const bareLightContrast = html.match(/(?<!dark:)text-(?:amber|emerald)-[34]00/g);
 assert.equal(bareLightContrast, null, `Unexpected bare dark-only text contrast classes: ${bareLightContrast}`);
 console.log('[OK] public/index.html inline JS, A11y, colors, TTFB, Pareto frontier, Point 1 & Benchmarks UI verified');
@@ -567,6 +571,172 @@ try {
       child.kill();
       setTimeout(resolve, 1000);
     });
+  }
+
+  // 5. End-to-end REST Admin Bridge test against a mock FreeLLMAPI Admin server
+  const adminDbPath = path.join(tmpDir, 'admin_bridge.db');
+  const adminDb = new DatabaseSync(adminDbPath);
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync('admin-secret-pw', salt, 64);
+  const pwHash = `scrypt$${salt.toString('hex')}$${derived.toString('hex')}`;
+  adminDb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, password_hash TEXT);
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);
+    CREATE TABLE models (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
+      monthly_token_budget TEXT DEFAULT '', intelligence_rank INTEGER DEFAULT 999, size_label TEXT DEFAULT '',
+      rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
+      endpoint_scope TEXT DEFAULT '', overrides_json TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
+    CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1, last_checked_at TEXT);
+    CREATE TABLE model_monthly_usage (platform TEXT, model_id TEXT, month TEXT, tokens INTEGER);
+    CREATE TABLE rate_limit_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, key_id INTEGER, kind TEXT, tokens INTEGER, created_at_ms INTEGER);
+    CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, ttfb_ms INTEGER, status TEXT DEFAULT 'success', error TEXT, caller TEXT, success INTEGER DEFAULT 1, created_at TEXT);
+    CREATE TABLE request_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, platform TEXT NOT NULL, model_id TEXT NOT NULL, key_ordinal INTEGER NOT NULL DEFAULT 1, outcome TEXT NOT NULL, start_offset_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE response_cache (cache_key TEXT PRIMARY KEY, body_json TEXT NOT NULL, platform TEXT NOT NULL, model_id TEXT NOT NULL, key_id INTEGER, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, hit_count INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL, last_hit_at_ms INTEGER, expires_at_ms INTEGER NOT NULL);
+    CREATE TABLE provider_quota_state (platform TEXT NOT NULL, key_id INTEGER NOT NULL, quota_pool_key TEXT NOT NULL, metric TEXT NOT NULL, limit_value INTEGER, remaining_value INTEGER, reset_at TEXT, reset_strategy TEXT NOT NULL DEFAULT 'unknown', source TEXT NOT NULL DEFAULT 'probe', confidence REAL NOT NULL DEFAULT 0, notes TEXT, observed_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (platform, key_id, quota_pool_key, metric));
+    INSERT INTO api_keys (platform, label, status, enabled) VALUES ('groq', 'gq-main', 'healthy', 1);
+    INSERT INTO models (platform, model_id, display_name, monthly_token_budget, intelligence_rank, size_label, enabled) VALUES
+      ('groq', 'gpt-oss-20b', 'GPT-OSS 20B', '~6M', 10, 'Medium', 1),
+      ('openrouter', 'particle-ai/particle-1:free', 'Particle 1 (free)', '', 50, 'Medium', 0);
+    INSERT INTO fallback_config (model_db_id, priority, enabled) VALUES (1, 10, 1);
+  `);
+  adminDb.prepare(`INSERT INTO users (email, password_hash) VALUES (?, ?)`).run('op@test.local', pwHash);
+  adminDb.close();
+
+  const mockAdminLog = [];
+  let mockCacheEnabled = false;
+  let mockLoggedOut = false;
+  const mockAdminToken = 'flm_mock_session_secret_token_999';
+  const mockAdminSrv = http.createServer((req, res) => {
+    const send = (st, obj) => { res.writeHead(st, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      mockAdminLog.push(`${req.method} ${req.url}`);
+      if (req.method === 'POST' && req.url === '/api/auth/login') {
+        const p = JSON.parse(body || '{}');
+        if (p.email === 'op@test.local' && p.password === 'admin-secret-pw') return send(200, { token: mockAdminToken, email: p.email });
+        return send(401, { error: { message: 'Invalid credentials' } });
+      }
+      if (req.headers.authorization !== `Bearer ${mockAdminToken}`) {
+        return send(401, { error: { message: 'Authentication required' } });
+      }
+      if (req.method === 'POST' && req.url === '/api/auth/logout') {
+        mockLoggedOut = true;
+        return send(200, { success: true });
+      }
+      if (req.method === 'GET' && req.url === '/api/cache/stats') {
+        return send(200, { enabled: mockCacheEnabled, ttlSeconds: 3600, maxEntries: 5000, maxTemperature: 1, entries: 4, totalHits: 9, estimatedRequestsSaved: 9, savedPromptTokens: 2000, savedCompletionTokens: 500, savedTokens: 2500, lookupHits: 9, lookupMisses: 3, hitRate: 0.75 });
+      }
+      if (req.method === 'PUT' && req.url === '/api/cache/config') {
+        mockCacheEnabled = Boolean(JSON.parse(body || '{}').enabled);
+        return send(200, { enabled: mockCacheEnabled });
+      }
+      if (req.method === 'DELETE' && req.url === '/api/cache') {
+        return send(200, { cleared: 4 });
+      }
+      if (req.method === 'GET' && req.url === '/api/fallback/quota-forecast') {
+        return send(200, {
+          generatedAt: new Date().toISOString(), observationWindowMinutes: 10, minimumRequests: 3,
+          pools: [
+            { platform: 'agnes', pool: 'agnes::agnes-3.0-flash', limit: null, remaining: null, remainingPct: null, observedAt: null, resetAt: null, recentRequestCount: 2, ratePerMin: 0.2, estimatedExhaustionAt: null, unavailableReason: 'quota_not_reported', status: 'unknown', warning: null },
+          ],
+        });
+      }
+      if (req.method === 'PATCH' && req.url === '/api/models/2') {
+        return send(200, { success: true, id: 2 });
+      }
+      if (req.method === 'POST' && req.url === '/api/models/1/test') {
+        return send(200, { success: true, modelId: 'gpt-oss-20b', latencyMs: 312 });
+      }
+      if (req.method === 'POST' && req.url === '/api/health/quota/1') {
+        return send(200, { keyId: 1, recorded: true, quotaStates: [] });
+      }
+      send(404, { error: { message: 'Not found' } });
+    });
+  });
+
+  await new Promise((r) => mockAdminSrv.listen(0, '127.0.0.1', r));
+  const mockAdminPort = mockAdminSrv.address().port;
+  const bridgePort = 34571;
+  const bridgeChild = spawn(process.execPath, [SERVER_PATH], {
+    env: {
+      ...process.env,
+      PORT: String(bridgePort),
+      DB_PATH: adminDbPath,
+      FALLBACK_CONFIG_PATH: path.join(tmpDir, 'bridge-fallback-config.json'),
+      BENCHMARKS_CACHE_PATH: benchCachePath,
+      FREELLMAPI_ADMIN_URL: `http://127.0.0.1:${mockAdminPort}`,
+      CONSOLE_PASSWORD: '',
+      SESSION_SECRET: 'bridge-test-secret',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Bridge server startup timeout')), 5000);
+    bridgeChild.stdout.on('data', (chunk) => {
+      if (chunk.toString().includes('Server avviato')) { clearTimeout(timer); resolve(); }
+    });
+    bridgeChild.on('exit', (code) => { clearTimeout(timer); reject(new Error('Bridge exited ' + code)); });
+  });
+
+  try {
+    const base = `http://127.0.0.1:${bridgePort}`;
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'op@test.local', password: 'admin-secret-pw' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginJson = await loginRes.json();
+    assert.equal(loginJson.adminStatus.connected, true);
+    assert.equal(JSON.stringify(loginJson).includes(mockAdminToken), false, 'FreeLLMAPI admin token must never leak to browser');
+    const hdr = { Authorization: `Bearer ${loginJson.token}` };
+
+    const dbRes = await fetch(`${base}/api/database`, { headers: hdr });
+    assert.equal(dbRes.status, 200);
+    const dbJson = await dbRes.json();
+    assert.equal(dbJson.cacheStatus.live.enabled, false);
+    assert.equal(dbJson.cacheStatus.live.hitRate, 0.75);
+    assert.equal(dbJson.quotaState.source, 'rest_admin');
+    assert.equal(dbJson.quotaState.entries.some((e) => e.platform === 'agnes' && e.recentRequests === 2), true, 'Agnes local-traffic pool must appear from quota-forecast');
+    assert.equal(dbJson.disabledModels.items[0].modelDbId, 2);
+
+    const cacheOnRes = await fetch(`${base}/api/admin/cache/config`, { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+    assert.equal(cacheOnRes.status, 200);
+    assert.equal((await cacheOnRes.json()).enabled, true);
+
+    const clearRes = await fetch(`${base}/api/admin/cache`, { method: 'DELETE', headers: hdr });
+    assert.equal(clearRes.status, 200);
+    assert.equal((await clearRes.json()).cleared, 4);
+
+    const enableRes = await fetch(`${base}/api/admin/models/2`, { method: 'PATCH', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+    assert.equal(enableRes.status, 200);
+
+    const testRes = await fetch(`${base}/api/admin/models/1/test`, { method: 'POST', headers: hdr });
+    assert.equal(testRes.status, 200);
+    assert.equal((await testRes.json()).latencyMs, 312);
+
+    const pollRes = await fetch(`${base}/api/admin/quota/1/poll`, { method: 'POST', headers: hdr });
+    assert.equal(pollRes.status, 200);
+    assert.equal((await pollRes.json()).recorded, true);
+
+    const benchRes = await fetch(`${base}/api/benchmarks`, { headers: hdr });
+    const benchJson = await benchRes.json();
+    assert.equal(benchJson.models[0].modelDbId, 1);
+
+    await fetch(`${base}/api/auth/logout`, { method: 'POST', headers: hdr });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(mockLoggedOut, true);
+    const afterLogout = await fetch(`${base}/api/admin/cache/stats`, { headers: hdr });
+    assert.equal(afterLogout.status, 401);
+    console.log('[OK] End-to-end REST Admin Bridge (auth isolation, live cache, quota forecast/Agnes, model enable/test, quota poll, logout) verified');
+  } finally {
+    await new Promise((resolve) => { bridgeChild.once('exit', resolve); bridgeChild.kill(); setTimeout(resolve, 1000); });
+    await new Promise((resolve) => mockAdminSrv.close(resolve));
   }
 } catch (err) {
   console.error('[FAIL]', err);

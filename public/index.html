@@ -299,7 +299,7 @@
           <span class="hidden sm:inline-flex items-center rounded-4xl border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">Console</span>
         </a>
 
-        <nav class="ms-4 xl:ms-8 hidden items-center gap-4 xl:gap-6 lg:flex shrink-0" role="tablist" aria-label="Navigazione Console">
+        <nav class="ms-4 hidden items-center gap-4 lg:flex shrink-0" role="tablist" aria-label="Navigazione Console">
           <button type="button" id="nav-tab-overview" role="tab" aria-selected="true" aria-controls="tab-overview" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="overview" data-active="true" onclick="switchTab('overview')">Quote &amp; Analytics</button>
           <button type="button" id="nav-tab-rules" role="tab" aria-selected="false" aria-controls="tab-rules" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="rules" data-active="false" onclick="switchTab('rules')">Regole Fallback</button>
           <button type="button" id="nav-tab-telemetry" role="tab" aria-selected="false" aria-controls="tab-telemetry" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="telemetry" data-active="false" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
@@ -328,9 +328,9 @@
             <svg id="theme-icon-moon" aria-hidden="true" class="size-4 block dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
           </button>
 
-          <span class="hidden xl:inline-flex items-center gap-1.5 rounded-4xl border bg-card px-2.5 py-1 text-[11px] font-mono text-muted-foreground whitespace-nowrap shrink-0">
+          <span class="hidden xl:inline-flex items-center gap-1.5 rounded-4xl border bg-card px-2 py-1 text-[11px] font-mono text-muted-foreground whitespace-nowrap shrink-0 max-w-[130px]" id="user-badge-wrap">
             <svg aria-hidden="true" class="size-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-            <span id="user-display">-</span>
+            <span id="user-display" class="truncate">-</span>
           </span>
 
           <button type="button" onclick="handleLogout()" title="Esci" aria-label="Esci"
@@ -572,11 +572,12 @@
                     <th class="py-2 pl-3 pr-2">Modello</th>
                     <th class="py-2 px-2">Provider</th>
                     <th class="py-2 px-2">Stato</th>
-                    <th class="py-2 pl-2 pr-3">Dettaglio / Motivo</th>
+                    <th class="py-2 px-2">Dettaglio / Motivo</th>
+                    <th class="py-2 pl-2 pr-3 text-right">Azione</th>
                   </tr>
                 </thead>
                 <tbody id="disabled-models-tbody" class="divide-y">
-                  <tr><td colspan="4" class="py-6 text-center text-muted-foreground">Nessun modello spento o ritirato.</td></tr>
+                  <tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello spento o ritirato.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -839,14 +840,31 @@
           <p id="quota-state-hidden-note" class="hidden px-4 pb-3 text-[11px] text-muted-foreground"></p>
         </section>
 
-        <!-- Response Cache (response_cache) -->
+        <!-- Response Cache (response_cache + REST Admin live RAM stats) -->
         <section class="rounded-3xl border bg-card overflow-hidden">
-          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
-            <h2 class="flex items-center gap-2 text-sm font-medium">
-              <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
-              Cache delle Risposte
-            </h2>
-            <span id="cache-status-badge" class="rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">0 attive</span>
+          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <h2 class="flex items-center gap-2 text-sm font-medium">
+                <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+                Cache delle Risposte
+              </h2>
+              <span id="cache-status-badge" class="rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">0 attive</span>
+              <span id="cache-config-note" class="hidden text-[10px] font-mono text-muted-foreground"></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <label class="inline-flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer select-none">
+                <span id="cache-enabled-label">Attiva</span>
+                <button type="button" id="cache-enabled-switch" role="switch" aria-checked="false" disabled onclick="toggleCacheEnabled()"
+                  class="relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer bg-muted border-border disabled:opacity-45 disabled:cursor-not-allowed"
+                  aria-label="Attiva o disattiva la cache risposte su FreeLLMAPI">
+                  <span id="cache-enabled-thumb" class="pointer-events-none block size-4 rounded-full bg-foreground transition-transform translate-x-0.5 mt-0.5"></span>
+                </button>
+              </label>
+              <button type="button" id="cache-clear-btn" disabled onclick="flushResponseCache()"
+                class="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">
+                Svuota cache
+              </button>
+            </div>
           </div>
           <div class="p-4 space-y-4">
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -856,9 +874,9 @@
                 <div id="cache-kpi-total" class="text-[10px] text-muted-foreground font-mono">0 totali</div>
               </div>
               <div class="rounded-2xl border bg-background/50 p-3">
-                <div class="text-[11px] text-muted-foreground">Hit totali</div>
+                <div class="text-[11px] text-muted-foreground" id="cache-kpi-hits-label">Hit totali</div>
                 <div id="cache-kpi-hits" class="text-lg font-semibold font-mono tabular-nums mt-0.5">0</div>
-                <div class="text-[10px] text-muted-foreground">Risposte riusate</div>
+                <div id="cache-kpi-hits-sub" class="text-[10px] text-muted-foreground font-mono">Risposte riusate</div>
               </div>
               <div class="rounded-2xl border bg-background/50 p-3">
                 <div class="text-[11px] text-muted-foreground">Input risparmiati</div>
@@ -909,11 +927,12 @@
                   <th class="h-8 px-2">Provider</th>
                   <th class="h-8 px-2">Etichetta</th>
                   <th class="h-8 px-2">Stato</th>
-                  <th class="h-8 pl-2 text-right">Ultimo Check</th>
+                  <th class="h-8 px-2 text-right">Ultimo Check</th>
+                  <th class="h-8 pl-2 text-right">Quota</th>
                 </tr>
               </thead>
               <tbody id="keys-tbody" class="divide-y">
-                <tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessuna chiave trovata.</td></tr>
+                <tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessuna chiave trovata.</td></tr>
               </tbody>
             </table>
           </div>
@@ -1105,6 +1124,8 @@
     })();
     let legendExpanded = false;
     let lastDbPayload = null;
+    let adminStatus = { urlConfigured: false, connected: false, reason: null };
+    const modelTestState = new Map();
     let benchScope = localStorage.getItem('fllm_console_bench_scope') || 'all';
     if (!['all', 'chain'].includes(benchScope)) benchScope = 'all';
     let scatterScale = localStorage.getItem('fllm_console_scatter_scale') || 'log';
@@ -1440,6 +1461,7 @@
         const res = await fetch('/api/auth/me', { headers: authHeaders() });
         const data = await res.json();
         if (data.authenticated) {
+          if (data.adminStatus) adminStatus = data.adminStatus;
           showDashboardView(data.email);
           fetchConfig();
           fetchData();
@@ -1500,6 +1522,7 @@
         const data = await res.json();
         if (res.ok && data.token) {
           authToken = data.token;
+          if (data.adminStatus) adminStatus = data.adminStatus;
           localStorage.setItem('fllm_console_token', authToken);
           showDashboardView(data.email);
           fetchConfig();
@@ -1518,9 +1541,45 @@
     }
 
     function handleLogout() {
+      const prevToken = authToken;
+      if (prevToken) {
+        fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${prevToken}` },
+        }).catch(() => {});
+      }
       authToken = null;
+      adminStatus = { urlConfigured: adminStatus.urlConfigured, connected: false, reason: null };
+      modelTestState.clear();
       localStorage.removeItem('fllm_console_token');
       showLoginView();
+    }
+
+    let toastTimer = null;
+    function showConsoleToast(message, kind = 'ok') {
+      let el = document.getElementById('console-toast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'console-toast';
+        el.setAttribute('role', 'status');
+        el.setAttribute('aria-live', 'polite');
+        document.body.appendChild(el);
+      }
+      const cls = kind === 'error'
+        ? 'border-destructive/40 bg-card text-destructive'
+        : kind === 'warn'
+          ? 'border-amber-500/40 bg-card text-amber-700 dark:text-amber-400'
+          : 'border-emerald-500/40 bg-card text-emerald-700 dark:text-emerald-400';
+      el.className = `fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-lg transition-opacity ${cls}`;
+      el.innerText = message;
+      el.style.opacity = '1';
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.opacity = '0'; }, 4200);
+    }
+
+    function adminDisabledReason() {
+      if (!adminStatus?.urlConfigured) return 'Configura FREELLMAPI_ADMIN_URL nella Console per abilitare le azioni REST Admin';
+      return adminStatus?.reason || 'Rifai login con email e password FreeLLMAPI per abilitare le azioni REST Admin';
     }
 
     function updateMaxWaitUi(val) {
@@ -2820,12 +2879,14 @@
 
       const keysTbody = document.getElementById('keys-tbody');
       if (!data.keys || data.keys.length === 0) {
-        keysTbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessuna chiave trovata nel database.</td></tr>';
+        keysTbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessuna chiave trovata nel database.</td></tr>';
       } else {
+        const pollTip = adminStatus.connected ? 'Interroga subito l’endpoint saldo/quota della chiave (se supportato dal provider)' : adminDisabledReason();
         keysTbody.innerHTML = data.keys.map((k) => {
           const status = k.enabled ? (k.status || 'unknown') : 'disabled';
           const dot = k.enabled ? (STATUS_DOT[status] || STATUS_DOT.unknown) : 'bg-muted-foreground/30';
           const color = platformColor(k.platform);
+          const canPoll = Boolean(adminStatus.connected && k.enabled);
           return `
             <tr class="hover:bg-muted/50 transition-colors">
               <td class="py-2 pr-2 font-mono text-muted-foreground">#${escapeHtml(k.id)}</td>
@@ -2842,7 +2903,13 @@
                   ${escapeHtml(status)}
                 </span>
               </td>
-              <td class="py-2 pl-2 text-right font-mono text-muted-foreground text-[11px]" title="${escapeHtml(k.last_checked_at || '')}">${formatUtcToLocalDateTime(k.last_checked_at)}</td>
+              <td class="py-2 px-2 text-right font-mono text-muted-foreground text-[11px]" title="${escapeHtml(k.last_checked_at || '')}">${formatUtcToLocalDateTime(k.last_checked_at)}</td>
+              <td class="py-2 pl-2 text-right">
+                <button type="button" ${canPoll ? '' : 'disabled'} onclick="pollKeyQuota(${Number(k.id)}, this)" title="${escapeHtml(pollTip)}"
+                  class="inline-flex h-6 items-center rounded-md border px-2 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                  Sonda
+                </button>
+              </td>
             </tr>
           `;
         }).join('');
@@ -2866,8 +2933,7 @@
       badge.classList.add('sm:inline-flex');
 
       const tier = status.tier || 'catalogo';
-      const shortVer = status.version ? String(status.version).split('.').slice(0, 3).join('.') : '';
-      text.innerHTML = shortVer ? `${escapeHtml(tier)}<span class="hidden xl:inline"> · ${escapeHtml(shortVer)}</span>` : escapeHtml(tier);
+      text.innerText = tier;
 
       if (status.lastError) {
         dot.className = 'size-1.5 rounded-full bg-amber-500 shrink-0';
@@ -2931,6 +2997,7 @@
         const parts = [`${activeCount} attiv${activeCount === 1 ? 'a' : 'e'}`];
         if (warnCount > 0) parts.push(`${warnCount} alert`);
         if (staleCount > 0) parts.push(`${staleCount} scadut${staleCount === 1 ? 'a' : 'e'}`);
+        if (qs?.source === 'rest_admin') parts.push('live');
         summaryEl.innerText = parts.join(' · ');
         summaryEl.className = 'rounded-4xl border px-2 py-0.5 text-[11px] font-mono tabular-nums ' +
           (warnCount > 0 ? 'border-amber-500/40 text-amber-700 dark:text-amber-400' : 'text-muted-foreground');
@@ -3039,37 +3106,95 @@
 
     function renderCacheStatus(cs) {
       const badge = document.getElementById('cache-status-badge');
+      const configNote = document.getElementById('cache-config-note');
+      const sw = document.getElementById('cache-enabled-switch');
+      const swThumb = document.getElementById('cache-enabled-thumb');
+      const swLabel = document.getElementById('cache-enabled-label');
+      const clearBtn = document.getElementById('cache-clear-btn');
       const activeEl = document.getElementById('cache-kpi-active');
       const totalEl = document.getElementById('cache-kpi-total');
+      const hitsLabelEl = document.getElementById('cache-kpi-hits-label');
       const hitsEl = document.getElementById('cache-kpi-hits');
+      const hitsSubEl = document.getElementById('cache-kpi-hits-sub');
       const promptEl = document.getElementById('cache-kpi-prompt');
       const compEl = document.getElementById('cache-kpi-completion');
       const tbody = document.getElementById('cache-models-tbody');
       if (!tbody) return;
 
       const numFmt = new Intl.NumberFormat('it-IT');
+      const live = cs?.live || null;
       const active = Number(cs?.activeEntries ?? 0);
       const total = Number(cs?.totalEntries ?? 0);
-      const hits = Number(cs?.totalHits ?? 0);
-      const savedP = Number(cs?.savedPromptTokens ?? 0);
-      const savedC = Number(cs?.savedCompletionTokens ?? 0);
 
-      if (badge) {
-        badge.innerText = cs?.available ? `${numFmt.format(active)} attive` : 'non presente';
+      if (sw && swThumb && swLabel) {
+        const canControl = Boolean(adminStatus.connected && live);
+        const isOn = Boolean(live?.enabled);
+        sw.disabled = !canControl;
+        sw.title = canControl ? 'Accendi o spegni la cache live senza riavvio' : adminDisabledReason();
+        sw.setAttribute('aria-checked', isOn ? 'true' : 'false');
+        sw.className = 'relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ' +
+          (isOn ? 'bg-foreground border-foreground' : 'bg-muted border-border');
+        swThumb.className = 'pointer-events-none block size-4 rounded-full transition-transform mt-0.5 ' +
+          (isOn ? 'bg-background translate-x-4' : 'bg-foreground translate-x-0.5');
+        swLabel.innerText = live ? (isOn ? 'Attiva' : 'Spenta') : 'Solo SQLite';
       }
-      if (activeEl) activeEl.innerText = numFmt.format(active);
-      if (totalEl) totalEl.innerText = `${numFmt.format(total)} totali${cs?.expiredEntries > 0 ? ` (${numFmt.format(cs.expiredEntries)} scad.)` : ''}`;
-      if (hitsEl) hitsEl.innerText = numFmt.format(hits);
-      if (promptEl) promptEl.innerText = formatTokens(savedP);
-      if (compEl) compEl.innerText = formatTokens(savedC);
+      if (clearBtn) {
+        const canClear = Boolean(adminStatus.connected && live);
+        clearBtn.disabled = !canClear;
+        clearBtn.title = canClear ? 'Svuota subito la cache in RAM e su SQLite' : adminDisabledReason();
+      }
+      if (configNote) {
+        if (live) {
+          configNote.classList.remove('hidden');
+          configNote.innerText = `TTL ${live.ttlSeconds}s · max ${numFmt.format(live.maxEntries)} · temp ≤ ${live.maxTemperature}`;
+        } else {
+          configNote.classList.add('hidden');
+        }
+      }
+
+      if (live) {
+        const hitPct = `${(Number(live.hitRate ?? 0) * 100).toFixed(1)}%`;
+        if (badge) {
+          badge.innerText = `${live.enabled ? 'attiva' : 'spenta'} · ${numFmt.format(live.entries ?? 0)} RAM`;
+          badge.className = 'rounded-4xl border px-2 py-0.5 text-[11px] font-mono tabular-nums ' +
+            (live.enabled ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground');
+        }
+        if (activeEl) activeEl.innerText = numFmt.format(live.entries ?? 0);
+        if (totalEl) totalEl.innerText = `RAM (JSON+SSE) · ${numFmt.format(active)} SQLite`;
+        if (hitsLabelEl) hitsLabelEl.innerText = 'Hit rate (live)';
+        if (hitsEl) hitsEl.innerText = hitPct;
+        if (hitsSubEl) hitsSubEl.innerText = `${numFmt.format(live.lookupHits ?? 0)} hit · ${numFmt.format(live.lookupMisses ?? 0)} miss · ${numFmt.format(live.totalHits ?? 0)} tot`;
+        if (promptEl) promptEl.innerText = formatTokens(Number(live.savedPromptTokens ?? 0));
+        if (compEl) compEl.innerText = formatTokens(Number(live.savedCompletionTokens ?? 0));
+      } else {
+        const hits = Number(cs?.totalHits ?? 0);
+        const savedP = Number(cs?.savedPromptTokens ?? 0);
+        const savedC = Number(cs?.savedCompletionTokens ?? 0);
+        if (badge) {
+          badge.innerText = cs?.available ? `${numFmt.format(active)} attive` : 'non presente';
+          badge.className = 'rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums';
+        }
+        if (activeEl) activeEl.innerText = numFmt.format(active);
+        if (totalEl) totalEl.innerText = `${numFmt.format(total)} totali${cs?.expiredEntries > 0 ? ` (${numFmt.format(cs.expiredEntries)} scad.)` : ''}`;
+        if (hitsLabelEl) hitsLabelEl.innerText = 'Hit totali';
+        if (hitsEl) hitsEl.innerText = numFmt.format(hits);
+        if (hitsSubEl) hitsSubEl.innerText = 'Risposte riusate (SQLite)';
+        if (promptEl) promptEl.innerText = formatTokens(savedP);
+        if (compEl) compEl.innerText = formatTokens(savedC);
+      }
 
       const models = Array.isArray(cs?.topModels) ? cs.topModels : [];
-      if (!cs?.available) {
+      if (!cs?.available && !live) {
         tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-muted-foreground">Tabella response_cache non presente nel database.</td></tr>';
         return;
       }
       if (models.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessuna voce nella cache persistente (la cache potrebbe essere disattiva o vuota).</td></tr>';
+        const msg = live && !live.enabled
+          ? 'La cache è attualmente spenta. Attiva lo switch in alto per iniziare a risparmiare quote.'
+          : live && (live.entries ?? 0) > 0
+            ? 'Voci presenti solo in RAM (streaming SSE); nessuna voce JSON persistita in SQLite.'
+            : 'Nessuna voce nella cache persistente.';
+        tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-muted-foreground">${msg}</td></tr>`;
         return;
       }
 
@@ -3091,6 +3216,103 @@
             <td class="py-2 pl-2 pr-3 text-right font-mono text-[11px] text-muted-foreground">${escapeHtml(lastHitStr)}</td>
           </tr>`;
       }).join('');
+    }
+
+    async function toggleCacheEnabled() {
+      const live = lastDbPayload?.cacheStatus?.live;
+      if (!adminStatus.connected || !live) return showConsoleToast(adminDisabledReason(), 'warn');
+      const nextEnabled = !live.enabled;
+      const sw = document.getElementById('cache-enabled-switch');
+      if (sw) sw.disabled = true;
+      try {
+        const res = await fetch('/api/admin/cache/config', {
+          method: 'PUT',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: nextEnabled }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (data.adminSessionExpired) adminStatus.connected = false;
+          showConsoleToast(data.error || 'Impossibile aggiornare la cache', 'error');
+        } else {
+          showConsoleToast(data.enabled ? 'Cache risposte attivata' : 'Cache risposte disattivata', 'ok');
+          await fetchData(true);
+        }
+      } catch (err) {
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        renderCacheStatus(lastDbPayload?.cacheStatus);
+      }
+    }
+
+    async function flushResponseCache() {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      if (!confirm('Svuotare tutte le voci della cache risposte (RAM + SQLite)?')) return;
+      const btn = document.getElementById('cache-clear-btn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/admin/cache', { method: 'DELETE', headers: authHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (data.adminSessionExpired) adminStatus.connected = false;
+          showConsoleToast(data.error || 'Impossibile svuotare la cache', 'error');
+        } else {
+          showConsoleToast(`Cache svuotata (${Number(data.cleared ?? 0)} voci rimosse)`, 'ok');
+          await fetchData(true);
+        }
+      } catch (err) {
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        renderCacheStatus(lastDbPayload?.cacheStatus);
+      }
+    }
+
+    async function pollKeyQuota(keyId, btn) {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      const prevText = btn ? btn.innerText : 'Sonda';
+      if (btn) { btn.disabled = true; btn.innerText = '…'; }
+      try {
+        const res = await fetch(`/api/admin/quota/${keyId}/poll`, { method: 'POST', headers: authHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (data.adminSessionExpired) adminStatus.connected = false;
+          showConsoleToast(data.error || `Sonda quota fallita (HTTP ${res.status})`, res.status === 400 ? 'warn' : 'error');
+        } else if (data.recorded) {
+          showConsoleToast(`Quota chiave #${keyId} aggiornata`, 'ok');
+          await fetchData(true);
+        } else {
+          showConsoleToast(`Chiave #${keyId}: nessuna nuova quota restituita dal provider`, 'warn');
+        }
+      } catch (err) {
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = !adminStatus.connected; btn.innerText = prevText; }
+      }
+    }
+
+    async function setModelEnabled(modelDbId, enabled, btn) {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      const prevText = btn ? btn.innerText : '';
+      if (btn) { btn.disabled = true; btn.innerText = '…'; }
+      try {
+        const res = await fetch(`/api/admin/models/${modelDbId}`, {
+          method: 'PATCH',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: Boolean(enabled) }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (data.adminSessionExpired) adminStatus.connected = false;
+          showConsoleToast(data.error || 'Impossibile aggiornare il modello', 'error');
+        } else {
+          showConsoleToast(enabled ? `Modello #${modelDbId} riattivato` : `Modello #${modelDbId} disattivato`, 'ok');
+          await fetchData(true);
+        }
+      } catch (err) {
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = !adminStatus.connected; btn.innerText = prevText; }
+      }
     }
 
     function toggleDisabledModels() {
@@ -3155,7 +3377,7 @@
       }
 
       if (items.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="4" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro selezionato.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro selezionato.</td></tr>';
         return;
       }
 
@@ -3173,6 +3395,17 @@
           badgeHtml = '<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-2 py-0.5 text-[10px] font-medium">Spento in catalogo</span>';
           detailText = 'models.enabled = 0 (nessuna motivazione testuale salvata nel DB)';
         }
+        let actionHtml;
+        if (item.presentInModelsTable && item.modelDbId != null) {
+          const canEnable = Boolean(adminStatus.connected);
+          const tip = canEnable ? 'Imposta models.enabled = 1 tramite REST Admin' : adminDisabledReason();
+          actionHtml = `<button type="button" ${canEnable ? '' : 'disabled'} onclick="setModelEnabled(${Number(item.modelDbId)}, true, this)" title="${escapeHtml(tip)}"
+            class="inline-flex h-6 items-center rounded-md border px-2 text-[10px] font-medium text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+            Riattiva
+          </button>`;
+        } else {
+          actionHtml = '<span class="text-[10px] text-muted-foreground/70" title="Non presente nella tabella models (solo tombstone)">—</span>';
+        }
         return `
           <tr class="hover:bg-muted/40 transition-colors">
             <td class="py-2 pl-3 pr-2">
@@ -3186,7 +3419,8 @@
               </span>
             </td>
             <td class="py-2 px-2 whitespace-nowrap">${badgeHtml}</td>
-            <td class="py-2 pl-2 pr-3 text-[11px] text-muted-foreground max-w-[340px]">${escapeHtml(detailText)}</td>
+            <td class="py-2 px-2 text-[11px] text-muted-foreground max-w-[320px]">${escapeHtml(detailText)}</td>
+            <td class="py-2 pl-2 pr-3 text-right whitespace-nowrap">${actionHtml}</td>
           </tr>`;
       }).join('');
     }
@@ -3213,6 +3447,7 @@
         const data = await res.json();
         if (mySeq !== fetchSeq) return;
         lastDbPayload = data;
+        if (data.adminStatus) adminStatus = data.adminStatus;
 
         const dot = document.getElementById('db-status-dot');
         const txt = document.getElementById('db-status-text');
@@ -3381,6 +3616,7 @@
         if (res.status === 401) return handleLogout();
         const data = await res.json();
         lastBenchPayload = data;
+        if (data.adminStatus) adminStatus = data.adminStatus;
         if (activeTab === 'benchmarks') renderBenchmarks();
       } catch (e) {
         console.error('Failed to fetch benchmarks:', e);
@@ -3585,12 +3821,13 @@
             const isActive = c.key === activeCat;
             return `<th class="py-2.5 px-2 text-right ${isActive ? 'text-foreground bg-muted/50' : ''}">${c.label}${isActive ? ' ↓' : ''}</th>`;
           }).join('')}
-          <th class="py-2.5 pl-2 pr-4 text-right">Latenza Media</th>
+          <th class="py-2.5 px-2 text-right">Latenza Media</th>
+          <th class="py-2.5 pl-2 pr-4 text-right">Test</th>
         </tr>
       `;
 
       if (sortedModels.length === 0) {
-        tbodyEl.innerHTML = '<tr><td colspan="10" class="py-8 text-center text-muted-foreground">Nessun modello trovato nel database FreeLLMAPI per questo filtro.</td></tr>';
+        tbodyEl.innerHTML = '<tr><td colspan="11" class="py-8 text-center text-muted-foreground">Nessun modello trovato nel database FreeLLMAPI per questo filtro.</td></tr>';
         return;
       }
 
@@ -3641,12 +3878,56 @@
               </div>
             </td>
             ${scoreCells}
-            <td class="py-2.5 pl-2 pr-4 text-right font-mono ${m.avgLatencyMs != null ? 'text-foreground' : 'text-muted-foreground/50'}" title="${escapeHtml(latTip)}">
+            <td class="py-2.5 px-2 text-right font-mono ${m.avgLatencyMs != null ? 'text-foreground' : 'text-muted-foreground/50'}" title="${escapeHtml(latTip)}">
               ${latCell}
+            </td>
+            <td class="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+              ${m.modelDbId != null ? (() => {
+                const st = modelTestState.get(m.modelDbId);
+                const canTest = Boolean(adminStatus.connected) && st?.status !== 'running';
+                const label = st?.status === 'running' ? '…' : st?.status === 'ok' ? fmtLatencyShort(st.latencyMs) : st?.status === 'err' ? 'Err' : 'Test';
+                const cls = st?.status === 'ok'
+                  ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400'
+                  : st?.status === 'err'
+                    ? 'border-destructive/40 text-destructive'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-muted';
+                const tip = st?.status === 'err' ? st.error : st?.status === 'ok' ? `Test riuscito in ${st.latencyMs}ms (clicca per ripetere)` : (adminStatus.connected ? 'Esegui ping reale del modello (POST /api/models/:id/test)' : adminDisabledReason());
+                return `<button type="button" ${canTest ? '' : 'disabled'} onclick="runModelTest(${Number(m.modelDbId)}, this)" title="${escapeHtml(tip)}" class="inline-flex h-6 min-w-[44px] items-center justify-center rounded-md border px-2 text-[10px] font-mono font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${cls}">${escapeHtml(label)}</button>`;
+              })() : '<span class="text-muted-foreground/40 text-[10px]">—</span>'}
             </td>
           </tr>
         `;
       }).join('');
+    }
+
+    async function runModelTest(modelDbId, btn) {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      modelTestState.set(modelDbId, { status: 'running' });
+      if (btn) { btn.disabled = true; btn.innerText = '…'; }
+      try {
+        const res = await fetch(`/api/admin/models/${modelDbId}/test`, { method: 'POST', headers: authHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (data.adminSessionExpired) adminStatus.connected = false;
+          const errMsg = data.error || `HTTP ${res.status}`;
+          modelTestState.set(modelDbId, { status: 'err', error: errMsg });
+          showConsoleToast(errMsg, res.status === 429 ? 'warn' : 'error');
+        } else if (data.success) {
+          modelTestState.set(modelDbId, { status: 'ok', latencyMs: Number(data.latencyMs ?? 0) });
+          showConsoleToast(`${data.modelId || 'Modello'}: ok in ${Number(data.latencyMs ?? 0)}ms`, 'ok');
+          fetchData(true);
+          fetchBenchmarks();
+        } else {
+          const errMsg = data.error || 'Test fallito';
+          modelTestState.set(modelDbId, { status: 'err', error: errMsg });
+          showConsoleToast(`${data.modelId || 'Modello'}: ${errMsg}`, 'error');
+        }
+      } catch (err) {
+        modelTestState.set(modelDbId, { status: 'err', error: err.message });
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        if (lastBenchPayload && activeTab === 'benchmarks') renderBenchmarks();
+      }
     }
 
     function computeParetoFrontierIndices(pts, xValOf, activeCat) {
