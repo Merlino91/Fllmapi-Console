@@ -220,6 +220,85 @@ try {
   assert.equal(byId('zhipu/custom-model').maker, 'zhipu');
   assert.equal(byId('c4ai-aya-vision-32b').maker, 'cohere');
 
+  // 3c. Normalizer regression guards (GGUF/quant stripping + displayName capability preservation)
+  assert.ok(srv.normalizeBenchmarkKeys('koboldcpp/LFM3-1.7B-Q8_0.gguf').includes('lfm3-1.7b'), 'Expected .gguf + Q8_0 stripped');
+  assert.ok(srv.normalizeBenchmarkKeys('koboldcpp/Llama-3.2-3B-Instruct-Q4_K_M').includes('llama-3.2-3b-instruct'), 'Expected Q4_K_M stripped');
+  const guardSnap = srv.buildBenchmarksSnapshot({
+    modelsFull: [
+      { model_id: 'nemotron-3-nano-30b-a3b', name: 'Nemotron 3 Nano (30B A3B)', organization: 'NVIDIA' },
+      { model_id: 'anchor-a', name: 'Anchor A', organization: 'Org' },
+      { model_id: 'anchor-b', name: 'Anchor B', organization: 'Org' },
+      { model_id: 'anchor-c', name: 'Anchor C', organization: 'Org' },
+      { model_id: 'anchor-d', name: 'Anchor D', organization: 'Org' },
+      { model_id: 'llama-3.2-3b-instruct', name: 'Llama 3.2 3B Instruct', organization: 'Meta' },
+      { model_id: 'lfm3-1.7b', name: 'LFM3-1.7B', organization: 'Liquid' },
+    ],
+    compactIndexes: {
+      general: {
+        models: [
+          { model_id: 'nemotron-3-nano-30b-a3b', model_name: 'Nemotron 3 Nano', conservative: 40 },
+          { model_id: 'anchor-a', model_name: 'Anchor A', conservative: 20 },
+          { model_id: 'anchor-b', model_name: 'Anchor B', conservative: 40 },
+          { model_id: 'anchor-c', model_name: 'Anchor C', conservative: 60 },
+          { model_id: 'anchor-d', model_name: 'Anchor D', conservative: 80 },
+          { model_id: 'llama-3.2-3b-instruct', model_name: 'Llama 3.2 3B Instruct', conservative: 30 },
+          { model_id: 'lfm3-1.7b', model_name: 'LFM3-1.7B', conservative: 25 },
+        ],
+      },
+      code: {
+        models: [
+          { model_id: 'anchor-a', model_name: 'Anchor A', conservative: 30 },
+        ],
+      },
+    },
+    benchlmModels: [
+      { slug: 'anchor-a', canonicalModelKey: 'anchor-a', model: 'Anchor A', creator: 'Org', rankingEligible: true, displayScore: 20, scores: { displayCategoryScores: { coding: 10 }, verifiedDisplayCategoryScores: {} } },
+      { slug: 'anchor-b', canonicalModelKey: 'anchor-b', model: 'Anchor B', creator: 'Org', rankingEligible: true, displayScore: 40, scores: { displayCategoryScores: { coding: 55 }, verifiedDisplayCategoryScores: {} } },
+      { slug: 'anchor-c', canonicalModelKey: 'anchor-c', model: 'Anchor C', creator: 'Org', rankingEligible: true, displayScore: 60, scores: { displayCategoryScores: {}, verifiedDisplayCategoryScores: {} } },
+      { slug: 'anchor-d', canonicalModelKey: 'anchor-d', model: 'Anchor D', creator: 'Org', rankingEligible: true, displayScore: 80, scores: { displayCategoryScores: {}, verifiedDisplayCategoryScores: {} } },
+      { slug: 'nemotron-3-nano-omni-30b-a3b', canonicalModelKey: 'nemotron-3-nano-omni-30b-a3b', model: 'Nemotron 3 Nano Omni 30B A3B', creator: 'NVIDIA', rankingEligible: true, displayScore: 50, scores: { displayCategoryScores: { coding: 45 }, verifiedDisplayCategoryScores: {} } },
+      { slug: 'blm-only-verified', canonicalModelKey: 'blm-only-verified', model: 'BLM Only Verified', creator: 'Test', rankingEligible: false, displayScore: null, scores: { verifiedDisplayScore: 70, displayCategoryScores: {}, verifiedDisplayCategoryScores: { reasoning: 65 } } },
+    ],
+  });
+  assert.equal(guardSnap.calibration.global.benchlm.method, 'ols_anchors');
+  assert.equal(guardSnap.calibration.global.benchlm.anchors, 4);
+  const guardMatched = srv.matchModelsWithBenchmarks([
+    { platform: 'openrouter', modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', displayName: 'Nemotron 3 Nano 30B Reasoning (free)' },
+    { platform: 'koboldcpp', modelId: 'koboldcpp/LFM3-1.7B-Q8_0.gguf', displayName: 'LFM3-1.7B-Q8_0.gguf' },
+    { platform: 'koboldcpp', modelId: 'koboldcpp/Llama-3.2-3B-Instruct-Q4_K_M', displayName: 'Llama-3.2-3B-Instruct-Q4_K_M' },
+    { platform: 'test', modelId: 'anchor-a', displayName: 'Anchor A' },
+    { platform: 'test', modelId: 'anchor-b', displayName: 'Anchor B' },
+    { platform: 'test', modelId: 'blm-only-verified', displayName: 'BLM Only Verified' },
+  ], guardSnap);
+  const gmById = (id) => guardMatched.models.find((x) => x.modelId === id);
+  // Must match BenchLM Omni entry (not text-only Nemotron 3 Nano via sloppy displayName!)
+  assert.equal(gmById('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free').officialName, 'Nemotron 3 Nano Omni 30B A3B');
+  assert.equal(gmById('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free').scores.global, 50);
+  // GGUF & quant suffix matches
+  assert.equal(gmById('koboldcpp/LFM3-1.7B-Q8_0.gguf').officialName, 'LFM3-1.7B');
+  assert.equal(gmById('koboldcpp/Llama-3.2-3B-Instruct-Q4_K_M').officialName, 'Llama 3.2 3B Instruct');
+  // Existing LLM Stats scores stay untouched (no overwrite), while missing coding on anchor-b is filled by BenchLM
+  assert.equal(gmById('anchor-a').scores.global, 0);
+  assert.equal(gmById('anchor-a').scores.coding, 50);
+  assert.match(gmById('anchor-a').scoreTooltip.coding, /LLM Stats/);
+  assert.equal(gmById('anchor-b').scores.coding, 55);
+  assert.match(gmById('anchor-b').scoreTooltip.coding, /BenchLM/);
+  // BenchLM EXTENDED verified-only model gets calibrated global + tooltip attribution
+  assert.equal(gmById('blm-only-verified').scores.global, 83.3);
+  assert.match(gmById('blm-only-verified').scoreTooltip.global, /verified/);
+  assert.match(gmById('blm-only-verified').scoreTooltip.global, /BenchLM\.ai/);
+
+  // Sloppy displayName must NOT match text-only entry even when BenchLM lacks Omni
+  const noOmniSnap = srv.buildBenchmarksSnapshot({
+    modelsFull: [{ model_id: 'nemotron-3-nano-30b-a3b', name: 'Nemotron 3 Nano (30B A3B)', organization: 'NVIDIA' }],
+    compactIndexes: { general: { models: [{ model_id: 'nemotron-3-nano-30b-a3b', model_name: 'Nemotron 3 Nano', conservative: 40 }] } },
+  });
+  const noOmniMatch = srv.matchModelsWithBenchmarks([
+    { platform: 'openrouter', modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', displayName: 'Nemotron 3 Nano 30B Reasoning (free)' },
+  ], noOmniSnap);
+  assert.equal(noOmniMatch.models[0].matched, false);
+  console.log('[OK] Normalizer guards (GGUF/quant, omni capability) and BenchLM EXTENDED OLS fill-gaps verified');
+
   db.close();
 
   // 3b. Verify provider-wide daily_request_cap / daily_token_cap (per-key override, defaults, UTC boundary, partial cap)

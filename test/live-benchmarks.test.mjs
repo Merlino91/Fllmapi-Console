@@ -75,10 +75,15 @@ try {
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(data.models.length, chatModels.length, 'Expected all models preserved even without benchmarks');
-  assert.ok(data.summary.matchedCount / chatModels.length >= 0.58, 'Expected >= 58% coverage on live FreeLLMAPI catalog');
+  assert.ok(data.summary.matchedCount / chatModels.length >= 0.62, `Expected >= 62% coverage on live FreeLLMAPI catalog, got ${data.summary.matchedCount}/${chatModels.length}`);
   assert.equal(data.models.find((m) => m.platform === 'cohere' && m.modelId === 'command-r-08-2024')?.matched, false);
+  const omniRow = data.models.find((m) => m.platform === 'openrouter' && m.modelId === 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free');
+  if (omniRow?.matched) {
+    assert.match(String(omniRow.officialName || ''), /omni/i, 'Omni modelId must never match non-Omni record');
+  }
   assert.ok(fs.existsSync(path.join(tmpDir, 'benchmarks-cache.json')));
-  console.log(`Live POST /api/benchmarks/refresh OK: ${data.summary.matchedCount}/${data.models.length} matched (${data.calibration?.global?.anchors || 0} OLS global anchors)`);
+  const cached = JSON.parse(fs.readFileSync(path.join(tmpDir, 'benchmarks-cache.json'), 'utf8'));
+  console.log(`Live POST /api/benchmarks/refresh OK: ${data.summary.matchedCount}/${data.models.length} matched (BenchLM entries=${cached.benchlmCount || 0}, OLS global anchors=${data.calibration?.global?.anchors || 0}, BenchLM global anchors=${data.calibration?.global?.benchlm?.anchors || 0})`);
 } finally {
   await new Promise((r) => { child.once('exit', r); child.kill(); setTimeout(r, 1000); });
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}

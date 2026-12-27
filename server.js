@@ -1877,7 +1877,7 @@ const BENCHMARK_ALIAS_MAP = {
   'openai-fast': 'gpt-oss-20b',
 };
 
-const PACKAGING_TOKEN_RE = /^(?:free|latest|cloud|fast|turbo|nitro|online|exacto|extended|lora|fp\d+(?:e\d+)?|bf\d+|int\d+|q\d+(?:_[a-z0-9]+)?|awq|gptq|gguf|nvfp\d+|\d{4}free|\d{8}|\d{4}|\d{2}-202\d)$/;
+const PACKAGING_TOKEN_RE = /^(?:free|latest|cloud|fast|turbo|nitro|online|exacto|extended|lora|fp\d+(?:e\d+)?|bf\d+|int\d+|i?q\d+(?:_[a-z0-9]+)?|awq|gptq|gguf|nvfp\d+|\d{4}free|\d{8}|\d{4}|\d{2}-202\d)$/;
 const ROLE_SUFFIX_TOKEN_RE = /^(?:instruct|it|chat|versatile|instant|preview|exp|thinking|reasoning)$/;
 const TIER_OR_SIZE_FAMILY_GUARD_RE = /^(?:v?\d|small|medium|large|mini|micro|tiny|nano|flash|pro|lite|plus|ultra|max|turbo|chat|code|coder|instruct|reasoning|thinking)$/;
 const PARAM_SIZE_TOKEN_RE = /^(?:\d+(?:\.\d+)?[bm]|a\d+(?:\.\d+)?b)$/;
@@ -1932,9 +1932,11 @@ function tokenizeModelGrammar(rawSegment) {
   let s = String(rawSegment || '').toLowerCase().trim();
   if (!s) return [];
   s = s
+    .replace(/\.gguf$/i, '')
     .replace(/\+/g, '-plus')
     .replace(/_/g, '-')
     .replace(/\s+/g, '-')
+    .replace(/-(i?q\d+)-(?:k(?:-[a-z0-9]+)?|xs|xxs|s|m|l|\d+)(?=-|$)/g, '-$1')
     .replace(/v(\d+)p(\d+)/g, '$1.$2')
     .replace(/llama-v(\d+)/g, 'llama-$1')
     .replace(/\b(llama|gemma|qwen|mistral|deepseek|gemini|claude|gpt|glm)(\d)/g, '$1-$2');
@@ -2272,7 +2274,7 @@ function linearFit(xs, ys) {
 const clampPct = (v) => Math.round(Math.max(0, Math.min(100, v)) * 10) / 10;
 const avgNums = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
 
-function buildBenchmarksSnapshot({ modelsFull = [], compactIndexes = {}, epochCsvMap = {}, syncedAt = new Date().toISOString() }) {
+function buildBenchmarksSnapshot({ modelsFull = [], compactIndexes = {}, epochCsvMap = {}, benchlmModels = [], syncedAt = new Date().toISOString() }) {
   const byCanon = new Map();
   const aliasIndex = new Map();
 
@@ -2300,6 +2302,8 @@ function buildBenchmarksSnapshot({ modelsFull = [], compactIndexes = {}, epochCs
         statsTests: {},
         epochRaw: {},
         epochTests: {},
+        benchlmRaw: null,
+        benchlmMeta: null,
       };
       byCanon.set(rec.canonicalId, rec);
     } else {
@@ -2463,6 +2467,70 @@ function buildBenchmarksSnapshot({ modelsFull = [], compactIndexes = {}, epochCs
     }
   }
 
+  // 3b. Ingest BenchLM EXTENDED (models.json): rankingEligible displayScore + verifiedDisplayScore + categories
+  let benchlmCount = 0;
+  for (const it of (Array.isArray(benchlmModels) ? benchlmModels : [])) {
+    if (!it || (!it.slug && !it.canonicalModelKey && !it.model)) continue;
+    const cat = it.scores?.displayCategoryScores || {};
+    const vcat = it.scores?.verifiedDisplayCategoryScores || {};
+    const rankedScore = it.rankingEligible === true && it.displayScore != null && Number.isFinite(Number(it.displayScore))
+      ? Number(it.displayScore)
+      : null;
+    const verifiedScore = it.scores?.verifiedDisplayScore != null && Number.isFinite(Number(it.scores.verifiedDisplayScore))
+      ? Number(it.scores.verifiedDisplayScore)
+      : null;
+    const globalRaw = rankedScore ?? verifiedScore;
+    const pickCat = (key) => {
+      const vv = vcat[key];
+      if (vv != null && Number.isFinite(Number(vv))) return Number(vv);
+      const cv = cat[key];
+      if (cv != null && Number.isFinite(Number(cv))) return Number(cv);
+      return null;
+    };
+    const blmRaw = {
+      global: globalRaw,
+      agentic: pickCat('agentic'),
+      coding: pickCat('coding'),
+      reasoning: pickCat('reasoning'),
+      knowledge: pickCat('knowledge'),
+      multimodal: pickCat('multimodalGrounded'),
+    };
+    if (!BENCHMARK_CATEGORIES.some((k) => blmRaw[k] != null)) continue;
+
+    const primaryId = it.canonicalModelKey || it.slug || it.model;
+    const rec = getOrCreateRecord(primaryId, {
+      displayName: it.model || primaryId,
+      organization: it.creator || '',
+      organizationId: it.creator ? String(it.creator).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : '',
+    });
+    if (it.model) {
+      for (const k of normalizeBenchmarkKeys(it.model)) {
+        if (!aliasIndex.has(k)) aliasIndex.set(k, rec);
+      }
+    }
+    if (it.releaseDate && !rec.releaseDate) rec.releaseDate = it.releaseDate;
+    if (blmRaw.multimodal != null) rec.multimodal = true;
+    if (!rec.accessibility && it.sourceType) {
+      rec.accessibility = /open/i.test(String(it.sourceType)) ? 'Open weights' : String(it.sourceType);
+    }
+    // Prefer ranked entries over unranked siblings sharing the same canonical record
+    const isRanked = rankedScore != null;
+    if (!rec.benchlmRaw || (isRanked && !rec.benchlmMeta?.ranked)) {
+      rec.benchlmRaw = blmRaw;
+      rec.benchlmMeta = {
+        ranked: isRanked,
+        verified: verifiedScore != null,
+        evidenceStatus: it.evidenceStatus || null,
+        slug: it.slug || null,
+      };
+      benchlmCount++;
+    } else if (rec.benchlmRaw) {
+      for (const k of BENCHMARK_CATEGORIES) {
+        if (rec.benchlmRaw[k] == null && blmRaw[k] != null) rec.benchlmRaw[k] = blmRaw[k];
+      }
+    }
+  }
+
   // 4. Compute raw per-category values for both providers and normalize onto unified 0-100 scale
   const allRecords = [...byCanon.values()];
   for (const r of allRecords) {
@@ -2592,6 +2660,34 @@ function buildBenchmarksSnapshot({ modelsFull = [], compactIndexes = {}, epochCs
     }
   }
 
+  // 5. Calibrate BenchLM EXTENDED via OLS onto the unified LLM Stats + Epoch AI [0..100] scale
+  //    and use it STRICTLY to fill missing scores/categories without altering existing values.
+  for (const cat of BENCHMARK_CATEGORIES) {
+    const bXs = [];
+    const bYs = [];
+    for (const r of allRecords) {
+      if (r.scores?.[cat] != null && r.benchlmRaw?.[cat] != null) {
+        bXs.push(r.benchlmRaw[cat]);
+        bYs.push(r.scores[cat]);
+      }
+    }
+    const bFit = linearFit(bXs, bYs);
+    if (calibration[cat]) {
+      calibration[cat].benchlm = bFit
+        ? { method: 'ols_anchors', anchors: bFit.anchors, slope: Math.round(bFit.slope * 1000) / 1000, intercept: Math.round(bFit.intercept * 100) / 100 }
+        : { method: 'direct_pct', anchors: bXs.length };
+    }
+    for (const r of allRecords) {
+      if (r.scores[cat] != null || r.benchlmRaw?.[cat] == null) continue;
+      const rawVal = r.benchlmRaw[cat];
+      const calVal = bFit ? clampPct(bFit.slope * rawVal + bFit.intercept) : clampPct(rawVal);
+      r.scores[cat] = calVal;
+      r.scoreSource[cat] = 'benchlm';
+      const kindLbl = (cat === 'global' && r.benchlmMeta?.ranked) ? 'ranked' : 'verified';
+      r.scoreTooltip[cat] = `BenchLM (${kindLbl}: ${Math.round(rawVal * 10) / 10} → ${calVal}/100 cal.) · Data from BenchLM.ai`;
+    }
+  }
+
   const entries = allRecords.map((r) => ({
     canonicalId: r.canonicalId,
     displayName: r.displayName,
@@ -2612,6 +2708,7 @@ function buildBenchmarksSnapshot({ modelsFull = [], compactIndexes = {}, epochCs
     ttlMs: BENCHMARKS_TTL_MS,
     statsCount: modelsFull.length,
     epochCount: epochCsvMap ? Object.keys(epochCsvMap).length : 0,
+    benchlmCount,
     totalEntries: entries.length,
     calibration,
     entries,
@@ -2696,10 +2793,17 @@ async function fetchLiveBenchmarksSnapshot() {
     'live_bench_external.csv',
   ]);
 
-  const [fullRes, compactRes, epochRes, makerBrands] = await Promise.all([
+  const [fullRes, compactRes, epochRes, benchlmRes, makerBrands] = await Promise.all([
     fetch('https://api.llm-stats.com/leaderboard/models/full', { signal: AbortSignal.timeout(25000) }),
     fetch('https://api.llm-stats.com/leaderboard/indexes/compact', { signal: AbortSignal.timeout(25000) }),
     fetch('https://epoch.ai/data/benchmark_data.zip', { signal: AbortSignal.timeout(35000) }),
+    fetch('https://benchlm.ai/data/models.json', {
+      signal: AbortSignal.timeout(25000),
+      headers: { 'User-Agent': 'FLLMAPI-Console/1.0' },
+    }).catch((err) => {
+      console.warn('[Benchmarks] BenchLM non raggiungibile (fallback senza 3ª fonte):', err.message);
+      return null;
+    }),
     fetchSimpleIconsBrands(),
   ]);
 
@@ -2710,11 +2814,20 @@ async function fetchLiveBenchmarksSnapshot() {
     const zipBuf = Buffer.from(await epochRes.arrayBuffer());
     epochCsvMap = readZipCsvMap(zipBuf, WANTED_EPOCH_FILES);
   }
-  if (!modelsFull.length && !Object.keys(epochCsvMap).length) {
-    throw new Error('Impossibile recuperare i dati sia da LLM Stats che da Epoch AI');
+  let benchlmModels = [];
+  if (benchlmRes && benchlmRes.ok) {
+    try {
+      const blmJson = await benchlmRes.json();
+      benchlmModels = Array.isArray(blmJson?.items) ? blmJson.items : [];
+    } catch (err) {
+      console.warn('[Benchmarks] Parsing BenchLM models.json fallito:', err.message);
+    }
+  }
+  if (!modelsFull.length && !Object.keys(epochCsvMap).length && !benchlmModels.length) {
+    throw new Error('Impossibile recuperare i dati da LLM Stats, Epoch AI e BenchLM');
   }
 
-  const snapshot = buildBenchmarksSnapshot({ modelsFull, compactIndexes, epochCsvMap });
+  const snapshot = buildBenchmarksSnapshot({ modelsFull, compactIndexes, epochCsvMap, benchlmModels });
   if (makerBrands && Object.keys(makerBrands).length > 0) {
     snapshot.makerBrands = makerBrands;
   }
@@ -2782,6 +2895,22 @@ function matchModelsWithBenchmarks(dbModels, snapshot) {
   }));
 
   const models = (dbModels || []).map((m) => {
+    const idCaps = new Set(
+      tokenizeModelGrammar(stripPathEnvelope(m.modelId).replace(/:/g, '-'))
+        .filter((t) => CAPABILITY_QUALIFIER_RE.test(t)),
+    );
+    const preservesIdCaps = (entry) => {
+      if (!entry || idCaps.size === 0) return true;
+      const eToks = new Set([
+        ...tokenizeModelGrammar(stripPathEnvelope(entry.canonicalId).replace(/:/g, '-')),
+        ...tokenizeModelGrammar(stripPathEnvelope(entry.displayName).replace(/:/g, '-')),
+      ]);
+      for (const c of idCaps) {
+        if (!eToks.has(c)) return false;
+      }
+      return true;
+    };
+
     let matched = null;
     for (const k of normalizeBenchmarkKeys(m.modelId, vendorTokens)) {
       if (index.has(k)) {
@@ -2791,15 +2920,20 @@ function matchModelsWithBenchmarks(dbModels, snapshot) {
     }
     if (!matched && m.displayName) {
       for (const k of normalizeBenchmarkKeys(m.displayName, vendorTokens)) {
-        if (index.has(k)) {
+        if (index.has(k) && preservesIdCaps(index.get(k))) {
           matched = index.get(k);
           break;
         }
       }
     }
     if (!matched) {
-      matched = findUniqueStructuralMatch(m.modelId, scoredSignatures, vendorTokens)
-        || (m.displayName ? findUniqueStructuralMatch(m.displayName, scoredSignatures, vendorTokens) : null);
+      const sMatch = findUniqueStructuralMatch(m.modelId, scoredSignatures, vendorTokens);
+      if (sMatch) {
+        matched = sMatch;
+      } else if (m.displayName) {
+        const dMatch = findUniqueStructuralMatch(m.displayName, scoredSignatures, vendorTokens);
+        if (dMatch && preservesIdCaps(dMatch)) matched = dMatch;
+      }
     }
 
     const maker = inferModelMaker(m.platform, m.modelId, matched?.organizationId || matched?.organization);

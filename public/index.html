@@ -781,7 +781,7 @@
         <div class="flex flex-wrap items-end justify-between gap-4 pb-6 border-b">
           <div class="min-w-0">
             <h1 class="text-2xl font-semibold tracking-tight">Benchmarks &amp; Capacità Modelli</h1>
-            <p class="text-sm text-muted-foreground mt-1">Confronto consultivo calibrato (LLM Stats + Epoch AI) e latenza media reale dal tuo proxy. Non altera i rank FreeLLMAPI.</p>
+            <p class="text-sm text-muted-foreground mt-1">Confronto consultivo calibrato (LLM Stats + Epoch AI + <a href="https://benchlm.ai/data" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-foreground">BenchLM</a>, <span title="Licenza CC BY-NC 4.0 — Data from BenchLM.ai">CC BY-NC 4.0</span>) e latenza media reale dal tuo proxy. Non altera i rank FreeLLMAPI.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <span id="bench-sync-stamp" class="text-[11px] font-mono text-muted-foreground tabular-nums">In attesa sync...</span>
@@ -965,7 +965,7 @@
     if (!['total', 'ttfb'].includes(scatterMetric)) scatterMetric = 'total';
     let benchCategory = localStorage.getItem('fllm_console_bench_cat') || 'global';
     const BENCH_CAT_META = {
-      global: { label: 'Globale', desc: 'Sintesi calibrata LLM Stats General + Epoch AI ECI (0–100%)' },
+      global: { label: 'Globale', desc: 'Sintesi calibrata LLM Stats General + Epoch AI ECI + integrazione BenchLM (0–100%)' },
       agentic: { label: 'Agentic', desc: 'Agenti, Tool-Use, Terminal-Bench & OSWorld (0–100%)' },
       coding: { label: 'Coding', desc: 'Generazione codice, SWE-bench & Aider Polyglot (0–100%)' },
       reasoning: { label: 'Reasoning', desc: 'Ragionamento logico, GPQA Diamond, HLE & Math (0–100%)' },
@@ -2909,7 +2909,7 @@
         const data = await res.json();
         lastBenchPayload = data;
         renderBenchmarks();
-        showToast(data.error ? 'Sync parziale: ' + data.error : 'Benchmark aggiornati da LLM Stats + Epoch AI');
+        showToast(data.error ? 'Sync parziale: ' + data.error : 'Benchmark aggiornati da LLM Stats + Epoch AI + BenchLM');
       } catch (e) {
         showToast('Errore aggiornamento benchmark: ' + e.message);
       } finally {
