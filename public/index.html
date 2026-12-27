@@ -299,8 +299,9 @@
           <span class="hidden sm:inline-flex items-center rounded-4xl border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">Console</span>
         </a>
 
-        <nav class="ms-4 hidden items-center gap-4 lg:flex shrink-0" role="tablist" aria-label="Navigazione Console">
+        <nav class="ms-4 hidden items-center gap-3.5 lg:flex shrink-0" role="tablist" aria-label="Navigazione Console">
           <button type="button" id="nav-tab-overview" role="tab" aria-selected="true" aria-controls="tab-overview" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="overview" data-active="true" onclick="switchTab('overview')">Quote &amp; Analytics</button>
+          <button type="button" id="nav-tab-limits" role="tab" aria-selected="false" aria-controls="tab-limits" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="limits" data-active="false" onclick="switchTab('limits')">Sync Limiti</button>
           <button type="button" id="nav-tab-rules" role="tab" aria-selected="false" aria-controls="tab-rules" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="rules" data-active="false" onclick="switchTab('rules')">Regole Fallback</button>
           <button type="button" id="nav-tab-telemetry" role="tab" aria-selected="false" aria-controls="tab-telemetry" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="telemetry" data-active="false" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
           <button type="button" id="nav-tab-benchmarks" role="tab" aria-selected="false" aria-controls="tab-benchmarks" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="benchmarks" data-active="false" onclick="switchTab('benchmarks')">Benchmarks</button>
@@ -344,6 +345,7 @@
       <!-- Mobile / Tablet sub-nav pills -->
       <div class="flex lg:hidden items-center gap-1 px-4 pb-2.5 overflow-x-auto" role="tablist" aria-label="Navigazione Console Mobile">
         <button type="button" role="tab" aria-selected="true" aria-controls="tab-overview" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer bg-foreground text-background" data-tab="overview" onclick="switchTab('overview')">Quote &amp; Analytics</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="tab-limits" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="limits" onclick="switchTab('limits')">Sync Limiti</button>
         <button type="button" role="tab" aria-selected="false" aria-controls="tab-rules" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="rules" onclick="switchTab('rules')">Regole Fallback</button>
         <button type="button" role="tab" aria-selected="false" aria-controls="tab-telemetry" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="telemetry" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
         <button type="button" role="tab" aria-selected="false" aria-controls="tab-benchmarks" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="benchmarks" onclick="switchTab('benchmarks')">Benchmarks</button>
@@ -582,6 +584,100 @@
               </table>
             </div>
           </div>
+        </section>
+      </div>
+
+      <!-- ==================== TAB: SYNC LIMITI (PROPOSE -> REVIEW -> APPLY) ==================== -->
+      <div id="tab-limits" role="tabpanel" aria-labelledby="nav-tab-limits" class="hidden space-y-6">
+        <div class="flex flex-wrap items-end justify-between gap-4 pb-6 border-b">
+          <div class="min-w-0">
+            <h1 class="text-2xl font-semibold tracking-tight">Sync Limiti &amp; Capacità</h1>
+            <p class="text-sm text-muted-foreground mt-1">Confronta e aggiorna <span class="font-mono text-foreground">RPM / RPD / TPM / TPD / Contesto / Strumenti / Visione</span> per singolo provider + modello. Nessuna modifica viene applicata senza conferma.</p>
+          </div>
+          <div id="limits-admin-badge" class="rounded-4xl border px-2.5 py-1 text-[11px] font-mono text-muted-foreground whitespace-nowrap shrink-0">Sola lettura</div>
+        </div>
+
+        <!-- Global Extractor & Decision Verifier Bar -->
+        <section class="rounded-3xl border bg-card p-4 flex flex-wrap items-center justify-between gap-4">
+          <div class="flex flex-wrap items-center gap-4 min-w-0">
+            <label class="flex flex-col gap-1 text-[11px] text-muted-foreground">
+              <span>Modello estrattore</span>
+              <select id="limits-model-select" onchange="setLimitsExtractorModel(this.value)"
+                class="h-8 min-w-[200px] rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring">
+                <option value="auto">auto</option>
+              </select>
+            </label>
+
+            <div class="flex items-end gap-3">
+              <label class="inline-flex items-center gap-2 h-8 text-xs text-muted-foreground cursor-pointer select-none">
+                <button type="button" id="limits-decision-switch" role="switch" aria-checked="false" onclick="toggleLimitsUseDecision()"
+                  class="relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer bg-muted border-border"
+                  aria-label="Attiva verifica aggiuntiva con Decision model">
+                  <span id="limits-decision-thumb" class="pointer-events-none block size-4 rounded-full bg-foreground transition-transform translate-x-0.5 mt-0.5"></span>
+                </button>
+                <span>Verifica Decision</span>
+              </label>
+              <label class="flex flex-col gap-1 text-[11px] text-muted-foreground">
+                <span>Decision model</span>
+                <select id="limits-decision-select" disabled onchange="setLimitsDecisionModel(this.value)"
+                  class="h-8 min-w-[185px] rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-45 disabled:cursor-not-allowed">
+                  <option value="auto">auto</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <button type="button" id="limits-undo-btn" onclick="undoLastLimitsApply()"
+            class="hidden h-8 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-card px-3 text-xs font-medium text-amber-700 dark:text-amber-400 hover:bg-muted transition-colors cursor-pointer whitespace-nowrap">
+            Annulla ultima applicazione
+          </button>
+        </section>
+
+        <!-- Human Review / Diff Editor Panel (shown after Analizza) -->
+        <section id="limits-review-section" class="hidden rounded-3xl border bg-card overflow-hidden">
+          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 id="limits-review-title" class="text-sm font-medium">Revisione Proposte</h2>
+                <span id="limits-review-source" class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground"></span>
+              </div>
+              <p id="limits-review-meta" class="text-[11px] text-muted-foreground mt-0.5"></p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="clearLimitsReview()"
+                class="inline-flex h-7 items-center rounded-lg border px-2.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer">
+                Chiudi
+              </button>
+              <button type="button" id="limits-apply-btn" onclick="applySelectedProposals()"
+                class="inline-flex h-7 items-center rounded-lg bg-primary px-3 text-[11px] font-medium text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">
+                Applica selezionati
+              </button>
+            </div>
+          </div>
+          <div id="limits-review-warnings" class="hidden px-4 pt-3 space-y-1"></div>
+          <div class="overflow-x-auto max-h-[520px] overflow-y-auto">
+            <table class="w-full text-left text-xs tabular-nums">
+              <thead class="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_var(--border)] text-muted-foreground font-medium text-[11px]">
+                <tr>
+                  <th class="py-2.5 pl-3 pr-2 w-8"><input type="checkbox" id="limits-review-select-all" aria-label="Seleziona tutte le proposte" onchange="toggleAllLimitsReview(this.checked)" class="cursor-pointer" /></th>
+                  <th class="py-2.5 px-2">Modello / Fonte</th>
+                  <th class="py-2.5 px-1.5 text-right">RPM</th>
+                  <th class="py-2.5 px-1.5 text-right">RPD</th>
+                  <th class="py-2.5 px-1.5 text-right">TPM</th>
+                  <th class="py-2.5 px-1.5 text-right">TPD</th>
+                  <th class="py-2.5 px-1.5 text-right">Contesto</th>
+                  <th class="py-2.5 px-1.5 text-center">Tools</th>
+                  <th class="py-2.5 pl-1.5 pr-3 text-center">Vision</th>
+                </tr>
+              </thead>
+              <tbody id="limits-review-tbody" class="divide-y"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Expandable Providers List -->
+        <section class="space-y-3" id="limits-providers-list">
+          <div class="rounded-3xl border bg-card p-6 text-center text-sm text-muted-foreground">Caricamento inventario provider e modelli...</div>
         </section>
       </div>
 
@@ -1189,10 +1285,10 @@
     }
 
     function switchTab(tab) {
-      if (!['overview', 'rules', 'telemetry', 'benchmarks'].includes(tab)) tab = 'overview';
+      if (!['overview', 'limits', 'rules', 'telemetry', 'benchmarks'].includes(tab)) tab = 'overview';
       activeTab = tab;
       localStorage.setItem('fllm_console_tab', tab);
-      for (const id of ['overview', 'rules', 'telemetry', 'benchmarks']) {
+      for (const id of ['overview', 'limits', 'rules', 'telemetry', 'benchmarks']) {
         const panel = document.getElementById('tab-' + id);
         if (panel) panel.classList.toggle('hidden', id !== tab);
       }
@@ -1214,6 +1310,8 @@
           renderDisabledModels(lastDbPayload.disabledModels);
         }
         requestAnimationFrame(applyLegendHeight);
+      } else if (tab === 'limits') {
+        fetchLimits();
       } else if (tab === 'telemetry') {
         if (lastDbPayload) renderTelemetry(lastDbPayload);
       } else if (tab === 'benchmarks') {
@@ -3599,9 +3697,581 @@
       if (icon) icon.classList.add('animate-spin');
       try {
         await fetchData(true);
+        if (activeTab === 'limits') await fetchLimits();
         if (activeTab === 'benchmarks') await fetchBenchmarks();
       } finally {
         if (icon) setTimeout(() => icon.classList.remove('animate-spin'), 350);
+      }
+    }
+
+    // ── Sync Limiti Tab (Propose -> Review -> Apply + Override Reset) ──────
+    let lastLimitsPayload = null;
+    let limitsExtractorModel = localStorage.getItem('fllm_console_limits_model') || 'auto';
+    let limitsUseDecision = localStorage.getItem('fllm_console_limits_use_decision') === '1';
+    let limitsDecisionModel = localStorage.getItem('fllm_console_limits_decision_model') || 'auto';
+    let limitsDecisionModelsList = [];
+    const expandedLimitsProviders = new Set();
+    const limitsPasteDrafts = new Map();
+    const limitsUrlDrafts = new Map();
+    let currentLimitsReview = null;
+    let lastLimitsRollback = null;
+
+    function updateLimitsDecisionUi() {
+      const sw = document.getElementById('limits-decision-switch');
+      const thumb = document.getElementById('limits-decision-thumb');
+      const sel = document.getElementById('limits-decision-select');
+      if (sw) {
+        sw.setAttribute('aria-checked', limitsUseDecision ? 'true' : 'false');
+        sw.className = 'relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer ' +
+          (limitsUseDecision ? 'bg-foreground border-foreground' : 'bg-muted border-border');
+      }
+      if (thumb) {
+        thumb.className = 'pointer-events-none block size-4 rounded-full transition-transform mt-0.5 ' +
+          (limitsUseDecision ? 'bg-background translate-x-4' : 'bg-foreground translate-x-0.5');
+      }
+      if (sel) sel.disabled = !limitsUseDecision;
+    }
+
+    function setLimitsExtractorModel(val) {
+      limitsExtractorModel = String(val || 'auto');
+      localStorage.setItem('fllm_console_limits_model', limitsExtractorModel);
+    }
+
+    function toggleLimitsUseDecision() {
+      limitsUseDecision = !limitsUseDecision;
+      localStorage.setItem('fllm_console_limits_use_decision', limitsUseDecision ? '1' : '0');
+      updateLimitsDecisionUi();
+      if (limitsUseDecision && adminStatus.connected && limitsDecisionModelsList.length === 0) {
+        fetchLimitsDecisionModels();
+      }
+    }
+
+    function setLimitsDecisionModel(val) {
+      limitsDecisionModel = String(val || 'auto');
+      localStorage.setItem('fllm_console_limits_decision_model', limitsDecisionModel);
+    }
+
+    async function fetchLimitsDecisionModels() {
+      if (!authToken || !adminStatus.connected) return;
+      try {
+        const res = await fetch('/api/admin/decisions/models', { headers: authHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        limitsDecisionModelsList = Array.isArray(data.models) ? data.models.filter((m) => m.enabled && (m.healthyKeyCount ?? 0) > 0) : [];
+        const sel = document.getElementById('limits-decision-select');
+        if (sel) {
+          const opts = ['auto', ...new Set(limitsDecisionModelsList.map((m) => m.modelId))];
+          sel.innerHTML = opts.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join('');
+          sel.value = opts.includes(limitsDecisionModel) ? limitsDecisionModel : 'auto';
+        }
+      } catch {}
+    }
+
+    async function fetchLimits() {
+      if (!authToken) return;
+      try {
+        const res = await fetch('/api/limits', { headers: authHeaders() });
+        if (res.status === 401) return handleLogout();
+        const data = await res.json();
+        lastLimitsPayload = data;
+        if (data.adminStatus) adminStatus = data.adminStatus;
+        renderLimitsProviders();
+        if (adminStatus.connected && limitsUseDecision && limitsDecisionModelsList.length === 0) {
+          fetchLimitsDecisionModels();
+        }
+      } catch (err) {
+        console.error('Failed to fetch limits inventory:', err);
+      }
+    }
+
+    function toggleLimitsProvider(platform) {
+      if (expandedLimitsProviders.has(platform)) expandedLimitsProviders.delete(platform);
+      else expandedLimitsProviders.add(platform);
+      renderLimitsProviders();
+    }
+
+    function onLimitsUrlDraft(platform, val) {
+      limitsUrlDrafts.set(platform, val);
+    }
+
+    function onLimitsPasteDraft(platform, val) {
+      limitsPasteDrafts.set(platform, val);
+    }
+
+    async function saveProviderDocUrl(platform, btn) {
+      const val = limitsUrlDrafts.has(platform)
+        ? limitsUrlDrafts.get(platform)
+        : (lastLimitsPayload?.providers?.find((p) => p.platform === platform)?.savedUrl || '');
+      if (btn) { btn.disabled = true; btn.innerText = '…'; }
+      try {
+        const res = await fetch('/api/limits/sources', {
+          method: 'PUT',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ platform, url: String(val || '').trim() }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showConsoleToast(data.error || 'Impossibile salvare URL', 'error');
+        } else {
+          showConsoleToast(data.url ? `URL salvato per ${shortProviderName(platform)}` : `URL rimosso per ${shortProviderName(platform)}`, 'ok');
+          limitsUrlDrafts.delete(platform);
+          await fetchLimits();
+        }
+      } catch (err) {
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = 'Salva URL'; }
+      }
+    }
+
+    function formatLimitsCell(val, isOverridden, isBool = false) {
+      if (isBool) {
+        const txt = val ? 'ON' : 'OFF';
+        const dot = isOverridden ? '<span class="inline-block size-1.5 rounded-full bg-emerald-500 ml-1" title="Override locale"></span>' : '';
+        return `<span class="font-mono text-[10px] ${val ? 'text-foreground font-medium' : 'text-muted-foreground/60'}">${txt}${dot}</span>`;
+      }
+      if (val == null) return '<span class="text-muted-foreground/40 font-mono">—</span>';
+      const dot = isOverridden ? '<span class="inline-block size-1.5 rounded-full bg-emerald-500 ml-1" title="Override locale"></span>' : '';
+      return `<span class="font-mono text-foreground">${new Intl.NumberFormat('it-IT').format(val)}${dot}</span>`;
+    }
+
+    function renderLimitsProviders() {
+      updateLimitsDecisionUi();
+      const badgeEl = document.getElementById('limits-admin-badge');
+      if (badgeEl) {
+        badgeEl.innerText = adminStatus.connected ? 'REST Admin connessa' : 'Sola lettura (collega REST Admin)';
+        badgeEl.className = 'rounded-4xl border px-2.5 py-1 text-[11px] font-mono whitespace-nowrap shrink-0 ' +
+          (adminStatus.connected ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground');
+      }
+      const undoBtn = document.getElementById('limits-undo-btn');
+      if (undoBtn) {
+        undoBtn.classList.toggle('hidden', !lastLimitsRollback || !lastLimitsRollback.items?.length);
+        undoBtn.classList.toggle('inline-flex', Boolean(lastLimitsRollback && lastLimitsRollback.items?.length));
+      }
+
+      const modelSel = document.getElementById('limits-model-select');
+      if (modelSel && lastLimitsPayload?.modelsForDropdown) {
+        const opts = ['auto', ...lastLimitsPayload.modelsForDropdown];
+        modelSel.innerHTML = opts.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join('');
+        modelSel.value = opts.includes(limitsExtractorModel) ? limitsExtractorModel : 'auto';
+      }
+
+      const container = document.getElementById('limits-providers-list');
+      if (!container) return;
+      const providers = Array.isArray(lastLimitsPayload?.providers) ? lastLimitsPayload.providers : [];
+      if (providers.length === 0) {
+        container.innerHTML = '<div class="rounded-3xl border bg-card p-6 text-center text-sm text-muted-foreground">Nessun provider attivo con modelli trovato nel database.</div>';
+        return;
+      }
+
+      container.innerHTML = providers.map((p) => {
+        const color = platformColor(p.platform);
+        const isOpen = expandedLimitsProviders.has(p.platform);
+        const draftUrl = limitsUrlDrafts.has(p.platform) ? limitsUrlDrafts.get(p.platform) : (p.savedUrl || '');
+        const draftPaste = limitsPasteDrafts.get(p.platform) || '';
+        const missBadge = p.missingLimitsCount > 0
+          ? `<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-2 py-0.5 text-[10px] font-mono">${p.missingLimitsCount} senza limiti</span>`
+          : '';
+        const ovBadge = p.overrideCount > 0
+          ? `<span class="rounded-4xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[10px] font-mono">${p.overrideCount} override</span>`
+          : '';
+        const apiBadge = p.supportsPublicApi
+          ? '<span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground" title="Supporta sync deterministico da API pubblica /models (context, tools, vision)">API pubblica</span>'
+          : '';
+        const urlSavedBadge = p.savedUrl
+          ? `<span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground" title="${escapeHtml(p.savedUrl)}">URL salvato</span>`
+          : '';
+        const safePlatAttr = escapeHtml(JSON.stringify(p.platform));
+
+        let bodyHtml = '';
+        if (isOpen) {
+          const canAnalyze = Boolean(adminStatus.connected || p.supportsPublicApi);
+          const analyzeTip = canAnalyze ? 'Cerca/estrae proposte senza modificare nulla nel database' : adminDisabledReason();
+          const modelRows = p.models.map((m) => {
+            const ovSet = new Set(m.overrideFields || []);
+            const tipLines = [`${m.displayName} (${m.modelId})`];
+            if (m.monthlyTokenBudget) tipLines.push(`Nota FreeLLMAPI: ${m.monthlyTokenBudget}`);
+            if (m.overrideFields?.length) tipLines.push(`Override locali: ${m.overrideFields.join(', ')}`);
+            const tip = tipLines.join('\n');
+            const canReset = Boolean(adminStatus.connected && m.resettableFields?.length > 0);
+            const resetTip = m.resettableFields?.length > 0
+              ? (adminStatus.connected
+                  ? `Ripristina i valori originali del catalogo per: ${m.resettableFields.join(', ')}`
+                  : adminDisabledReason())
+              : 'Nessun override locale con default di catalogo salvato';
+            return `
+              <tr class="hover:bg-muted/30 transition-colors">
+                <td class="py-2 pl-3 pr-2 cursor-help" title="${escapeHtml(tip)}">
+                  <div class="font-medium text-foreground truncate max-w-[230px]">${escapeHtml(m.displayName)}</div>
+                  <div class="text-[10px] font-mono text-muted-foreground truncate max-w-[230px]">${escapeHtml(m.modelId)}</div>
+                </td>
+                <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.rpmLimit, ovSet.has('rpmLimit'))}</td>
+                <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.rpdLimit, ovSet.has('rpdLimit'))}</td>
+                <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.tpmLimit, ovSet.has('tpmLimit'))}</td>
+                <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.tpdLimit, ovSet.has('tpdLimit'))}</td>
+                <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.contextWindow, ovSet.has('contextWindow'))}</td>
+                <td class="py-2 px-1.5 text-center">${formatLimitsCell(m.supportsTools, ovSet.has('supportsTools'), true)}</td>
+                <td class="py-2 px-1.5 text-center">${formatLimitsCell(m.supportsVision, ovSet.has('supportsVision'), true)}</td>
+                <td class="py-2 pl-1.5 pr-3 text-right whitespace-nowrap">
+                  ${m.resettableFields?.length > 0
+                    ? `<button type="button" ${canReset ? '' : 'disabled'} onclick="resetModelOverrides(${Number(m.modelDbId)}, ${safePlatAttr}, this)" title="${escapeHtml(resetTip)}"
+                         class="inline-flex h-6 items-center rounded-md border px-2 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                         Reset
+                       </button>`
+                    : '<span class="text-[10px] text-muted-foreground/40">—</span>'}
+                </td>
+              </tr>`;
+          }).join('');
+
+          bodyHtml = `
+            <div class="border-t p-4 space-y-4">
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div class="space-y-1.5">
+                  <label class="text-[11px] font-medium text-muted-foreground block">URL documentazione prioritaria (opzionale, salvato in provider-sources.json)</label>
+                  <div class="flex items-center gap-2">
+                    <input type="url" value="${escapeHtml(draftUrl)}" placeholder="https://docs.provider.com/rate-limits.md"
+                      oninput="onLimitsUrlDraft(${safePlatAttr}, this.value)"
+                      class="h-8 flex-1 rounded-lg border bg-background px-2.5 text-xs font-mono placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-ring" />
+                    <button type="button" onclick="saveProviderDocUrl(${safePlatAttr}, this)"
+                      class="inline-flex h-8 shrink-0 items-center rounded-lg border px-2.5 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer">
+                      Salva URL
+                    </button>
+                  </div>
+                </div>
+                <div class="space-y-1.5">
+                  <label class="text-[11px] font-medium text-muted-foreground block">Testo incollato dalla tua dashboard (priorità massima, solo in memoria)</label>
+                  <textarea rows="2" placeholder="Incolla qui la tabella copiata da Google AI Studio / dashboard privata..."
+                    oninput="onLimitsPasteDraft(${safePlatAttr}, this.value)"
+                    class="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs font-mono placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-ring">${escapeHtml(draftPaste)}</textarea>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[11px] text-muted-foreground">Priorità fonti: Testo incollato → URL salvato → API pubblica → Web Search MCP</span>
+                <button type="button" ${canAnalyze ? '' : 'disabled'} onclick="runLimitsProposal(${safePlatAttr}, this)" title="${escapeHtml(analyzeTip)}"
+                  class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">
+                  Analizza provider
+                </button>
+              </div>
+
+              <div class="overflow-x-auto rounded-2xl border">
+                <table class="w-full text-left text-xs tabular-nums">
+                  <thead class="bg-muted/30 border-b text-muted-foreground font-medium text-[11px]">
+                    <tr>
+                      <th class="py-2 pl-3 pr-2">Modello</th>
+                      <th class="py-2 px-1.5 text-right">RPM</th>
+                      <th class="py-2 px-1.5 text-right">RPD</th>
+                      <th class="py-2 px-1.5 text-right">TPM</th>
+                      <th class="py-2 px-1.5 text-right">TPD</th>
+                      <th class="py-2 px-1.5 text-right">Contesto</th>
+                      <th class="py-2 px-1.5 text-center">Tools</th>
+                      <th class="py-2 px-1.5 text-center">Vision</th>
+                      <th class="py-2 pl-1.5 pr-3 text-right">Override</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y">${modelRows}</tbody>
+                </table>
+              </div>
+            </div>`;
+        }
+
+        return `
+          <section class="rounded-3xl border bg-card overflow-hidden">
+            <button type="button" aria-expanded="${isOpen ? 'true' : 'false'}" onclick="toggleLimitsProvider(${safePlatAttr})"
+              class="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-muted/30 transition-colors cursor-pointer">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <span class="size-2.5 rounded-xs shrink-0" style="background-color:${color}"></span>
+                <span class="text-sm font-medium">${escapeHtml(shortProviderName(p.platform))}</span>
+                <span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">${p.modelCount} modell${p.modelCount === 1 ? 'o' : 'i'}</span>
+                ${missBadge}${ovBadge}${apiBadge}${urlSavedBadge}
+              </div>
+              <svg aria-hidden="true" class="size-4 text-muted-foreground transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            ${bodyHtml}
+          </section>`;
+      }).join('');
+    }
+
+    async function runLimitsProposal(platform, btn) {
+      const customUrl = limitsUrlDrafts.has(platform) ? limitsUrlDrafts.get(platform).trim() : '';
+      const pastedText = (limitsPasteDrafts.get(platform) || '').trim();
+      const prevTxt = btn ? btn.innerText : 'Analizza provider';
+      if (btn) { btn.disabled = true; btn.innerText = 'Analisi in corso…'; }
+      try {
+        const res = await fetch('/api/admin/limits/propose', {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            platform,
+            model: limitsExtractorModel,
+            useDecision: limitsUseDecision,
+            decisionModel: limitsDecisionModel,
+            pastedText,
+            customUrl,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showConsoleToast(data.error || `Analisi fallita (HTTP ${res.status})`, 'error');
+          return;
+        }
+        currentLimitsReview = {
+          ...data,
+          items: (data.proposals || []).map((p) => {
+            const dChoice = p.decisionCheck?.choice;
+            const autoCheck = p.hasDiff && (!dChoice || dChoice === 'solid_free_tier') && !p.warning;
+            return {
+              ...p,
+              selected: autoCheck,
+              edited: {
+                rpmLimit: p.proposed.rpmLimit ?? p.current.rpmLimit,
+                rpdLimit: p.proposed.rpdLimit ?? p.current.rpdLimit,
+                tpmLimit: p.proposed.tpmLimit ?? p.current.tpmLimit,
+                tpdLimit: p.proposed.tpdLimit ?? p.current.tpdLimit,
+                contextWindow: p.proposed.contextWindow ?? p.current.contextWindow,
+                supportsTools: p.proposed.supportsTools !== null ? p.proposed.supportsTools : p.current.supportsTools,
+                supportsVision: p.proposed.supportsVision !== null ? p.proposed.supportsVision : p.current.supportsVision,
+              },
+            };
+          }),
+        };
+        renderLimitsReview();
+        showConsoleToast(`${shortProviderName(platform)}: ${currentLimitsReview.items.length} propost${currentLimitsReview.items.length === 1 ? 'a' : 'e'} pront${currentLimitsReview.items.length === 1 ? 'a' : 'e'} per revisione`, 'ok');
+      } catch (err) {
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = prevTxt; }
+      }
+    }
+
+    function clearLimitsReview() {
+      currentLimitsReview = null;
+      const sec = document.getElementById('limits-review-section');
+      if (sec) sec.classList.add('hidden');
+    }
+
+    function toggleAllLimitsReview(checked) {
+      if (!currentLimitsReview) return;
+      for (const item of currentLimitsReview.items) item.selected = Boolean(checked);
+      renderLimitsReview();
+    }
+
+    function toggleLimitsReviewItem(idx, checked) {
+      if (!currentLimitsReview?.items?.[idx]) return;
+      currentLimitsReview.items[idx].selected = Boolean(checked);
+    }
+
+    function updateLimitsReviewField(idx, field, rawValue, isBool = false) {
+      const item = currentLimitsReview?.items?.[idx];
+      if (!item) return;
+      if (isBool) {
+        item.edited[field] = Boolean(rawValue);
+      } else {
+        const s = String(rawValue || '').trim();
+        if (!s) item.edited[field] = null;
+        else {
+          const n = parseInt(s, 10);
+          item.edited[field] = Number.isInteger(n) && n > 0 ? n : null;
+        }
+      }
+    }
+
+    function renderLimitsReview() {
+      const sec = document.getElementById('limits-review-section');
+      const titleEl = document.getElementById('limits-review-title');
+      const srcEl = document.getElementById('limits-review-source');
+      const metaEl = document.getElementById('limits-review-meta');
+      const warnEl = document.getElementById('limits-review-warnings');
+      const tbody = document.getElementById('limits-review-tbody');
+      if (!sec || !tbody) return;
+      if (!currentLimitsReview) {
+        sec.classList.add('hidden');
+        return;
+      }
+      sec.classList.remove('hidden');
+      if (titleEl) titleEl.innerText = `Revisione Proposte — ${shortProviderName(currentLimitsReview.platform)}`;
+      if (srcEl) srcEl.innerText = `fonte: ${currentLimitsReview.sourceUsed || 'n/d'}`;
+      if (metaEl) {
+        const parts = [];
+        if (currentLimitsReview.modelUsed) parts.push(`Estrattore: ${currentLimitsReview.modelUsed}`);
+        if (currentLimitsReview.decisionUsed) parts.push('Verifica Decision attiva');
+        if (currentLimitsReview.sourceUrl) parts.push(`URL: ${currentLimitsReview.sourceUrl}`);
+        metaEl.innerText = parts.join(' · ') || 'Modifica liberamente i valori proposti prima di applicare.';
+      }
+      if (warnEl) {
+        const ws = Array.isArray(currentLimitsReview.warnings) ? currentLimitsReview.warnings.filter(Boolean) : [];
+        warnEl.classList.toggle('hidden', ws.length === 0);
+        warnEl.innerHTML = ws.map((w) => `<div class="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-400">${escapeHtml(w)}</div>`).join('');
+      }
+
+      const items = currentLimitsReview.items || [];
+      if (items.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="9" class="py-6 text-center text-muted-foreground">Nessuna proposta da mostrare.</td></tr>';
+        return;
+      }
+
+      const numInput = (idx, field, val, curVal) => {
+        const changed = val !== curVal;
+        return `
+          <div class="flex flex-col items-end gap-0.5">
+            <input type="number" min="1" value="${val != null ? Number(val) : ''}" placeholder="—"
+              onchange="updateLimitsReviewField(${idx}, '${field}', this.value, false)"
+              class="h-6 w-[72px] rounded border ${changed ? 'border-emerald-500/60 bg-background font-semibold' : 'border-border bg-background/60'} px-1.5 text-right font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-ring" />
+            <span class="text-[9px] font-mono text-muted-foreground">${curVal != null ? new Intl.NumberFormat('it-IT').format(curVal) : '—'}</span>
+          </div>`;
+      };
+      const boolInput = (idx, field, val, curVal) => {
+        const changed = Boolean(val) !== Boolean(curVal);
+        return `
+          <div class="flex flex-col items-center gap-0.5">
+            <input type="checkbox" ${val ? 'checked' : ''} onchange="updateLimitsReviewField(${idx}, '${field}', this.checked, true)"
+              class="cursor-pointer ${changed ? 'accent-emerald-600' : ''}" />
+            <span class="text-[9px] font-mono text-muted-foreground">${curVal ? 'ON' : 'OFF'}</span>
+          </div>`;
+      };
+
+      tbody.innerHTML = items.map((item, idx) => {
+        let decBadge = '';
+        if (item.decisionCheck?.choice) {
+          const pct = item.decisionCheck.confidence != null ? ` ${(item.decisionCheck.confidence * 100).toFixed(0)}%` : '';
+          const isSolid = item.decisionCheck.choice === 'solid_free_tier';
+          const isBad = item.decisionCheck.choice === 'wrong_tier_or_unverified';
+          const cls = isSolid
+            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+            : isBad
+              ? 'bg-destructive/10 text-destructive'
+              : 'bg-amber-500/15 text-amber-700 dark:text-amber-400';
+          decBadge = `<span class="rounded-4xl px-1.5 py-0.2 text-[9px] font-mono ${cls}" title="Decision model: ${escapeHtml(item.decisionCheck.model)}">Decision: ${escapeHtml(item.decisionCheck.choice)}${pct}</span>`;
+        }
+        const safeHref = item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl) ? item.sourceUrl : '';
+        const srcLink = safeHref
+          ? `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-foreground">fonte</a>`
+          : '';
+        return `
+          <tr class="hover:bg-muted/30 align-top">
+            <td class="py-2.5 pl-3 pr-2"><input type="checkbox" ${item.selected ? 'checked' : ''} onchange="toggleLimitsReviewItem(${idx}, this.checked)" class="cursor-pointer mt-1" /></td>
+            <td class="py-2.5 px-2 max-w-[260px]">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-medium text-foreground">${escapeHtml(item.displayName)}</span>
+                <span class="rounded-4xl border px-1.5 py-0.2 text-[9px] font-mono text-muted-foreground">${escapeHtml(item.tierFound || 'n/d')}</span>
+                ${decBadge}
+              </div>
+              <div class="text-[10px] font-mono text-muted-foreground truncate">${escapeHtml(item.modelId)} ${srcLink}</div>
+              ${item.quote ? `<div class="mt-1 text-[10px] text-muted-foreground italic line-clamp-2" title="${escapeHtml(item.quote)}">“${escapeHtml(item.quote)}”</div>` : ''}
+              ${item.warning ? `<div class="mt-1 text-[10px] text-amber-700 dark:text-amber-400">⚠ ${escapeHtml(item.warning)}</div>` : ''}
+            </td>
+            <td class="py-2.5 px-1.5">${numInput(idx, 'rpmLimit', item.edited.rpmLimit, item.current.rpmLimit)}</td>
+            <td class="py-2.5 px-1.5">${numInput(idx, 'rpdLimit', item.edited.rpdLimit, item.current.rpdLimit)}</td>
+            <td class="py-2.5 px-1.5">${numInput(idx, 'tpmLimit', item.edited.tpmLimit, item.current.tpmLimit)}</td>
+            <td class="py-2.5 px-1.5">${numInput(idx, 'tpdLimit', item.edited.tpdLimit, item.current.tpdLimit)}</td>
+            <td class="py-2.5 px-1.5">${numInput(idx, 'contextWindow', item.edited.contextWindow, item.current.contextWindow)}</td>
+            <td class="py-2.5 px-1.5">${boolInput(idx, 'supportsTools', item.edited.supportsTools, item.current.supportsTools)}</td>
+            <td class="py-2.5 pl-1.5 pr-3">${boolInput(idx, 'supportsVision', item.edited.supportsVision, item.current.supportsVision)}</td>
+          </tr>`;
+      }).join('');
+    }
+
+    async function applySelectedProposals() {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      if (!currentLimitsReview) return;
+      const selected = currentLimitsReview.items.filter((i) => i.selected);
+      if (selected.length === 0) return showConsoleToast('Seleziona almeno una riga da applicare', 'warn');
+
+      const btn = document.getElementById('limits-apply-btn');
+      if (btn) { btn.disabled = true; btn.innerText = 'Applicazione…'; }
+      const rollbackItems = [];
+      let okCount = 0;
+      let errCount = 0;
+
+      for (const item of selected) {
+        const patch = {};
+        const prev = {};
+        for (const f of ['rpmLimit', 'rpdLimit', 'tpmLimit', 'tpdLimit', 'contextWindow', 'supportsTools', 'supportsVision']) {
+          if (item.edited[f] !== item.current[f]) {
+            patch[f] = item.edited[f];
+            prev[f] = item.current[f];
+          }
+        }
+        if (Object.keys(patch).length === 0) continue;
+        try {
+          const res = await fetch(`/api/admin/models/${item.modelDbId}`, {
+            method: 'PATCH',
+            headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify(patch),
+          });
+          if (res.ok) {
+            okCount += 1;
+            rollbackItems.push({ modelDbId: item.modelDbId, prev });
+          } else {
+            errCount += 1;
+          }
+        } catch {
+          errCount += 1;
+        }
+      }
+
+      if (rollbackItems.length > 0) {
+        lastLimitsRollback = { items: rollbackItems, at: Date.now() };
+      }
+      if (btn) { btn.disabled = false; btn.innerText = 'Applica selezionati'; }
+      showConsoleToast(
+        okCount > 0
+          ? `Aggiornati ${okCount} modell${okCount === 1 ? 'o' : 'i'}${errCount > 0 ? ` (${errCount} errori)` : ''}`
+          : (errCount > 0 ? `${errCount} errori durante il salvataggio` : 'Nessuna differenza da applicare'),
+        errCount > 0 ? 'warn' : 'ok',
+      );
+      if (okCount > 0) clearLimitsReview();
+      await fetchLimits();
+      await fetchData(true);
+    }
+
+    async function undoLastLimitsApply() {
+      if (!adminStatus.connected || !lastLimitsRollback?.items?.length) return;
+      let restored = 0;
+      for (const entry of lastLimitsRollback.items) {
+        try {
+          const res = await fetch(`/api/admin/models/${entry.modelDbId}`, {
+            method: 'PATCH',
+            headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify(entry.prev),
+          });
+          if (res.ok) restored += 1;
+        } catch {}
+      }
+      lastLimitsRollback = null;
+      showConsoleToast(`Ripristinati i valori precedenti su ${restored} modell${restored === 1 ? 'o' : 'i'}`, 'ok');
+      await fetchLimits();
+      await fetchData(true);
+    }
+
+    async function resetModelOverrides(modelDbId, platform, btn) {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      const prov = lastLimitsPayload?.providers?.find((p) => p.platform === platform);
+      const model = prov?.models?.find((m) => m.modelDbId === modelDbId);
+      if (!model || !model.resettableFields?.length) return;
+      const patch = {};
+      for (const f of model.resettableFields) {
+        patch[f] = model.catalogDefaults[f];
+      }
+      if (btn) { btn.disabled = true; btn.innerText = '…'; }
+      try {
+        const res = await fetch(`/api/admin/models/${modelDbId}`, {
+          method: 'PATCH',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showConsoleToast(data.error || 'Impossibile ripristinare gli override', 'error');
+        } else {
+          showConsoleToast(`Override ripristinati al catalogo per ${model.displayName}`, 'ok');
+          await fetchLimits();
+          await fetchData(true);
+        }
+      } catch (err) {
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = !adminStatus.connected; btn.innerText = 'Reset'; }
       }
     }
 

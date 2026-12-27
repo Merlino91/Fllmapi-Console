@@ -53,6 +53,20 @@ assert.ok(html.includes('setModelEnabled(') && html.includes('pollKeyQuota(') &&
 assert.ok(html.includes("QUOTA_PROBE_PLATFORMS = new Set(['openrouter', 'siliconflow', 'voidai'])") && html.includes('via header'), 'Expected Sonda restricted to quotaProbe-capable providers');
 assert.ok(html.indexOf('Cache delle Risposte') < html.indexOf('Quota Live Provider') && html.indexOf('Quota Live Provider') < html.indexOf('Stato Chiavi per Provider'), 'Expected Cache above Quota Live above Stato Chiavi');
 assert.ok(html.includes('toggleQuotaGroup') && html.includes('renderQuotaPoolRow'), 'Expected Quota Live metric merge and collapsible custom group');
+assert.ok(
+  html.indexOf('id="nav-tab-overview"') < html.indexOf('id="nav-tab-limits"')
+  && html.indexOf('id="nav-tab-limits"') < html.indexOf('id="nav-tab-rules"'),
+  'Expected Sync Limiti as 2nd tab right after Quote & Analytics',
+);
+assert.ok(
+  html.includes('id="tab-limits"')
+  && html.includes('id="limits-model-select"')
+  && html.includes('id="limits-decision-switch"')
+  && html.includes('resetModelOverrides(')
+  && html.includes('undoLastLimitsApply()')
+  && html.includes('applySelectedProposals()'),
+  'Expected Sync Limiti controls, review editor, undo, and override reset',
+);
 const bareLightContrast = html.match(/(?<!dark:)text-(?:amber|emerald)-[34]00/g);
 assert.equal(bareLightContrast, null, `Unexpected bare dark-only text contrast classes: ${bareLightContrast}`);
 console.log('[OK] public/index.html inline JS, A11y, colors, TTFB, Pareto frontier, Point 1 & Benchmarks UI verified');
@@ -417,6 +431,32 @@ try {
   legacyDb.close();
   console.log('[OK] Point 1 read-only helpers (catalogStatus, quotaState, cacheStatus, disabledModels & legacy schema) verified');
 
+  // 3a-bis. Verify computeLimitsInventory & sanitizeModelPatchPayload
+  assert.deepEqual(
+    srv.sanitizeModelPatchPayload({ rpmLimit: 10, rpdLimit: 100, tpmLimit: null, contextWindow: 1048576, supportsTools: true, supportsVision: false }).patch,
+    { rpmLimit: 10, rpdLimit: 100, tpmLimit: null, contextWindow: 1048576, supportsTools: true, supportsVision: false },
+  );
+  assert.ok(srv.sanitizeModelPatchPayload({ rpmLimit: -5 }).error);
+  assert.ok(srv.sanitizeModelPatchPayload({ intelligenceRank: 1 }).error);
+  const invDb = new DatabaseSync(':memory:');
+  invDb.exec(`
+    CREATE TABLE api_keys (id INTEGER PRIMARY KEY, platform TEXT, enabled INTEGER);
+    CREATE TABLE models (id INTEGER PRIMARY KEY, platform TEXT, model_id TEXT, display_name TEXT, size_label TEXT, monthly_token_budget TEXT, rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER, context_window INTEGER, supports_tools INTEGER, supports_vision INTEGER, overrides_json TEXT, enabled INTEGER);
+    CREATE TABLE model_overrides (platform TEXT, model_id TEXT, overrides_json TEXT);
+    INSERT INTO api_keys VALUES (1, 'google', 1);
+    INSERT INTO models VALUES (10, 'google', 'gemini-3.1-flash-lite', 'Gemini 3.1 Flash-Lite', 'Large', 'Free tier dev note', 15, 500, 250000, NULL, 1048576, 1, 1, '{}', 1);
+    INSERT INTO model_overrides VALUES ('google', 'gemini-3.1-flash-lite', '{"rpdLimit":500,"catalogDefaults":{"rpdLimit":1000}}');
+  `);
+  const inv = srv.computeLimitsInventory(invDb, { google: { url: 'https://ai.google.dev/gemini-api/docs/rate-limits.md', updatedAt: '2026-12-28T00:00:00Z' } });
+  assert.equal(inv.providers.length, 1);
+  assert.equal(inv.providers[0].overrideCount, 1);
+  assert.equal(inv.providers[0].savedUrl, 'https://ai.google.dev/gemini-api/docs/rate-limits.md');
+  assert.equal(inv.providers[0].models[0].monthlyTokenBudget, 'Free tier dev note');
+  assert.deepEqual(inv.providers[0].models[0].resettableFields, ['rpdLimit']);
+  assert.equal(inv.providers[0].models[0].catalogDefaults.rpdLimit, 1000);
+  invDb.close();
+  console.log('[OK] Sync Limiti inventory, override defaults/reset metadata, and patch sanitizer verified');
+
   db.close();
 
   // 3b. Verify provider-wide daily_request_cap / daily_token_cap (per-key override, defaults, UTC boundary, partial cap)
@@ -624,6 +664,17 @@ try {
         if (p.email === 'op@test.local' && p.password === 'admin-secret-pw') return send(200, { token: mockAdminToken, email: p.email });
         return send(401, { error: { message: 'Invalid credentials' } });
       }
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        if (req.headers.authorization !== 'Bearer flm_unified_secret_key_never_leak') {
+          return send(401, { error: { message: 'Invalid unified key' } });
+        }
+        const p = JSON.parse(body || '{}');
+        assert.match(p.messages[0].content, /FREE TIER/i, 'Extraction system prompt must be in English');
+        return send(200, {
+          model: 'gemini-flash-lite-latest',
+          choices: [{ message: { content: JSON.stringify({ proposals: [{ modelId: 'gpt-oss-20b', rpmLimit: 10, rpdLimit: 100, tpmLimit: 8000, tpdLimit: 200000, contextWindow: 131072, supportsTools: true, supportsVision: false, tierFound: 'free', scope: 'per_model', sourceUrl: null, quote: 'gpt-oss-20b | 10 | 100 | 8K | 200K', warning: null }] }) } }],
+        });
+      }
       if (req.headers.authorization !== `Bearer ${mockAdminToken}`) {
         return send(401, { error: { message: 'Authentication required' } });
       }
@@ -652,6 +703,20 @@ try {
       if (req.method === 'PATCH' && req.url === '/api/models/2') {
         return send(200, { success: true, id: 2 });
       }
+      if (req.method === 'PATCH' && req.url === '/api/models/1') {
+        return send(200, { success: true, id: 1, body: JSON.parse(body || '{}') });
+      }
+      if (req.method === 'GET' && req.url === '/api/settings/api-key') {
+        return send(200, { apiKey: 'flm_unified_secret_key_never_leak' });
+      }
+      if (req.method === 'GET' && req.url === '/api/decisions/models') {
+        return send(200, [{ id: 9, platform: 'google', modelId: 'gemini-decision-1', displayName: 'Gemini Decision 1', enabled: true, healthyKeyCount: 1 }]);
+      }
+      if (req.method === 'POST' && req.url === '/api/decisions/try') {
+        const p = JSON.parse(body || '{}');
+        assert.ok(p.question && p.options.includes('solid_free_tier'));
+        return send(200, { model: 'gemini-decision-1', answers: { answer: { choice: 'solid_free_tier', confidence: 0.91 } } });
+      }
       if (req.method === 'POST' && req.url === '/api/models/1/test') {
         return send(200, { success: true, modelId: 'gpt-oss-20b', latencyMs: 312 });
       }
@@ -671,6 +736,7 @@ try {
       PORT: String(bridgePort),
       DB_PATH: adminDbPath,
       FALLBACK_CONFIG_PATH: path.join(tmpDir, 'bridge-fallback-config.json'),
+      PROVIDER_SOURCES_PATH: path.join(tmpDir, 'bridge-provider-sources.json'),
       BENCHMARKS_CACHE_PATH: benchCachePath,
       FREELLMAPI_ADMIN_URL: `http://127.0.0.1:${mockAdminPort}`,
       CONSOLE_PASSWORD: '',
@@ -730,6 +796,43 @@ try {
     const benchRes = await fetch(`${base}/api/benchmarks`, { headers: hdr });
     const benchJson = await benchRes.json();
     assert.equal(benchJson.models[0].modelDbId, 1);
+
+    // Sync Limiti routes: inventory, SSRF guard on URL save, Decision list, manual-paste propose + Decision check, and extended PATCH
+    const limRes = await fetch(`${base}/api/limits`, { headers: hdr });
+    assert.equal(limRes.status, 200);
+    const limJson = await limRes.json();
+    assert.equal(limJson.providers.some((p) => p.platform === 'groq'), true);
+
+    const ssrfRes = await fetch(`${base}/api/limits/sources`, { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'groq', url: 'http://127.0.0.1:9999/secret' }) });
+    assert.equal(ssrfRes.status, 400);
+
+    const saveUrlRes = await fetch(`${base}/api/limits/sources`, { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'groq', url: 'https://console.groq.com/docs/rate-limits.md' }) });
+    assert.equal(saveUrlRes.status, 200);
+
+    const decRes = await fetch(`${base}/api/admin/decisions/models`, { headers: hdr });
+    assert.equal(decRes.status, 200);
+    assert.equal((await decRes.json()).models[0].modelId, 'gemini-decision-1');
+
+    const propRes = await fetch(`${base}/api/admin/limits/propose`, {
+      method: 'POST',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'groq', model: 'gemini-flash-lite-latest', useDecision: true, decisionModel: 'gemini-decision-1', pastedText: 'gpt-oss-20b | 10 | 100 | 8K | 200K' }),
+    });
+    assert.equal(propRes.status, 200);
+    const propJson = await propRes.json();
+    assert.equal(JSON.stringify(propJson).includes('flm_unified_secret_key_never_leak'), false, 'Unified API key must never leak to browser');
+    assert.equal(propJson.sourceUsed, 'manual_paste');
+    assert.equal(propJson.proposals[0].proposed.rpmLimit, 10);
+    assert.equal(propJson.proposals[0].proposed.rpdLimit, 100);
+    assert.equal(propJson.proposals[0].decisionCheck.choice, 'solid_free_tier');
+    assert.equal(propJson.proposals[0].decisionCheck.confidence, 0.91);
+
+    const patchLimitsRes = await fetch(`${base}/api/admin/models/1`, {
+      method: 'PATCH',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rpmLimit: 10, rpdLimit: 100, supportsTools: true }),
+    });
+    assert.equal(patchLimitsRes.status, 200);
 
     await fetch(`${base}/api/auth/logout`, { method: 'POST', headers: hdr });
     await new Promise((r) => setTimeout(r, 100));

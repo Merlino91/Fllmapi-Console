@@ -12,6 +12,7 @@ const PORT = parseInt(process.env.PORT || '3002', 10);
 const CONFIG_PATH = process.env.FALLBACK_CONFIG_PATH || path.join(__dirname, 'fallback-config.json');
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'freellmapi.db');
 const BENCHMARKS_CACHE_PATH = process.env.BENCHMARKS_CACHE_PATH || path.join(path.dirname(CONFIG_PATH), 'benchmarks-cache.json');
+const PROVIDER_SOURCES_PATH = process.env.PROVIDER_SOURCES_PATH || path.join(path.dirname(CONFIG_PATH), 'provider-sources.json');
 const BENCHMARKS_TTL_MS = 24 * 60 * 60 * 1000; // 24h cache TTL
 
 // Session secret derived from env or generated securely
@@ -397,6 +398,451 @@ function parseOverriddenFields(raw) {
   } catch {
     return [];
   }
+}
+
+function parseOverrideDetails(raw) {
+  if (!raw) return { overrideFields: [], catalogDefaults: {} };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { overrideFields: [], catalogDefaults: {} };
+    }
+    const overrideFields = Object.keys(parsed).filter((k) => k !== 'catalogDefaults');
+    const catalogDefaults = (parsed.catalogDefaults && typeof parsed.catalogDefaults === 'object' && !Array.isArray(parsed.catalogDefaults))
+      ? parsed.catalogDefaults
+      : {};
+    return { overrideFields, catalogDefaults };
+  } catch {
+    return { overrideFields: [], catalogDefaults: {} };
+  }
+}
+
+function getProviderSources() {
+  try {
+    if (fs.existsSync(PROVIDER_SOURCES_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(PROVIDER_SOURCES_PATH, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+function saveProviderSources(sources) {
+  const dir = path.dirname(PROVIDER_SOURCES_PATH);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(PROVIDER_SOURCES_PATH, JSON.stringify(sources, null, 2), 'utf-8');
+}
+
+function isSafeExternalHttpUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  let u;
+  try { u = new URL(rawUrl.trim()); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const host = u.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '[::1]') return false;
+  if (/^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)) return false;
+  return true;
+}
+
+const EDITABLE_LIMIT_FIELDS = new Set([
+  'rpmLimit', 'rpdLimit', 'tpmLimit', 'tpdLimit', 'contextWindow', 'supportsTools', 'supportsVision',
+]);
+
+function sanitizeModelPatchPayload(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'Payload non valido' };
+  }
+  const patch = {};
+  if (Object.prototype.hasOwnProperty.call(raw, 'enabled')) {
+    if (typeof raw.enabled !== 'boolean') return { error: 'Campo `enabled` deve essere boolean' };
+    patch.enabled = raw.enabled;
+  }
+  for (const field of ['rpmLimit', 'rpdLimit', 'tpmLimit', 'tpdLimit', 'contextWindow']) {
+    if (!Object.prototype.hasOwnProperty.call(raw, field)) continue;
+    const v = raw[field];
+    if (v === null) {
+      patch[field] = null;
+    } else if (typeof v === 'number' && Number.isInteger(v) && v > 0) {
+      patch[field] = v;
+    } else {
+      return { error: `Campo \`${field}\` deve essere un intero positivo o null` };
+    }
+  }
+  for (const field of ['supportsTools', 'supportsVision']) {
+    if (!Object.prototype.hasOwnProperty.call(raw, field)) continue;
+    if (typeof raw[field] !== 'boolean') return { error: `Campo \`${field}\` deve essere boolean` };
+    patch[field] = raw[field];
+  }
+  if (Object.keys(patch).length === 0) {
+    return { error: 'Nessun campo valido da aggiornare' };
+  }
+  return { patch };
+}
+
+export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
+  const empty = { providers: [], modelsForDropdown: [] };
+  if (!db) return empty;
+  const modelCols = getTableColumns(db, 'models');
+  if (!modelCols.has('id') || !modelCols.has('platform') || !modelCols.has('model_id')) return empty;
+
+  let activePlatforms = null;
+  try {
+    const keyRows = db.prepare('SELECT DISTINCT platform FROM api_keys WHERE enabled = 1').all();
+    activePlatforms = new Set(keyRows.map((r) => String(r.platform)));
+  } catch {}
+
+  const overrideByKey = new Map();
+  try {
+    const moCols = getTableColumns(db, 'model_overrides');
+    if (moCols.has('platform') && moCols.has('model_id') && moCols.has('overrides_json')) {
+      for (const r of db.prepare('SELECT platform, model_id, overrides_json FROM model_overrides').all()) {
+        overrideByKey.set(`${r.platform}\0${r.model_id}`, r.overrides_json);
+      }
+    }
+  } catch {}
+
+  const selDisplay = modelCols.has('display_name') ? 'display_name' : 'model_id AS display_name';
+  const selBudget = modelCols.has('monthly_token_budget') ? 'monthly_token_budget' : "'' AS monthly_token_budget";
+  const selSize = modelCols.has('size_label') ? "COALESCE(size_label, '') AS size_label" : "'' AS size_label";
+  const selContext = modelCols.has('context_window') ? 'context_window' : 'NULL AS context_window';
+  const selVision = modelCols.has('supports_vision') ? 'COALESCE(supports_vision, 0) AS supports_vision' : '0 AS supports_vision';
+  const selTools = modelCols.has('supports_tools') ? 'COALESCE(supports_tools, 0) AS supports_tools' : '0 AS supports_tools';
+  const selRpm = modelCols.has('rpm_limit') ? 'rpm_limit' : 'NULL AS rpm_limit';
+  const selRpd = modelCols.has('rpd_limit') ? 'rpd_limit' : 'NULL AS rpd_limit';
+  const selTpm = modelCols.has('tpm_limit') ? 'tpm_limit' : 'NULL AS tpm_limit';
+  const selTpd = modelCols.has('tpd_limit') ? 'tpd_limit' : 'NULL AS tpd_limit';
+  const selOverrides = modelCols.has('overrides_json') ? "COALESCE(overrides_json, '{}') AS overrides_json" : "'{}' AS overrides_json";
+  const whereEnabled = modelCols.has('enabled') ? 'enabled = 1' : '1 = 1';
+
+  let rows = [];
+  try {
+    rows = db.prepare(`
+      SELECT id, platform, model_id, ${selDisplay}, ${selBudget}, ${selSize},
+             ${selContext}, ${selVision}, ${selTools}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selOverrides}
+      FROM models
+      WHERE ${whereEnabled}
+      ORDER BY platform ASC, display_name ASC
+    `).all();
+  } catch {
+    return empty;
+  }
+
+  const byPlatform = new Map();
+  const dropdownSet = new Set();
+  for (const r of rows) {
+    const platform = String(r.platform);
+    if (activePlatforms && activePlatforms.size > 0 && !activePlatforms.has(platform)) continue;
+    const modelId = String(r.model_id);
+    const rawOv = overrideByKey.get(`${platform}\0${modelId}`) ?? r.overrides_json;
+    const { overrideFields, catalogDefaults } = parseOverrideDetails(rawOv);
+    const resettableFields = overrideFields.filter(
+      (f) => EDITABLE_LIMIT_FIELDS.has(f) && Object.prototype.hasOwnProperty.call(catalogDefaults, f),
+    );
+    const modelItem = {
+      modelDbId: Number(r.id),
+      platform,
+      modelId,
+      displayName: String(r.display_name || modelId),
+      sizeLabel: String(r.size_label || ''),
+      monthlyTokenBudget: String(r.monthly_token_budget || ''),
+      rpmLimit: r.rpm_limit != null ? Number(r.rpm_limit) : null,
+      rpdLimit: r.rpd_limit != null ? Number(r.rpd_limit) : null,
+      tpmLimit: r.tpm_limit != null ? Number(r.tpm_limit) : null,
+      tpdLimit: r.tpd_limit != null ? Number(r.tpd_limit) : null,
+      contextWindow: r.context_window != null ? Number(r.context_window) : null,
+      supportsTools: Boolean(r.supports_tools),
+      supportsVision: Boolean(r.supports_vision),
+      overrideFields,
+      catalogDefaults,
+      resettableFields,
+    };
+    if (!byPlatform.has(platform)) byPlatform.set(platform, []);
+    byPlatform.get(platform).push(modelItem);
+    dropdownSet.add(modelId);
+  }
+
+  const providers = Array.from(byPlatform.entries()).map(([platform, models]) => {
+    const missingLimitsCount = models.filter(
+      (m) => m.rpmLimit == null && m.rpdLimit == null && m.tpmLimit == null && m.tpdLimit == null,
+    ).length;
+    const overrideCount = models.filter((m) => m.overrideFields.length > 0).length;
+    const src = sourcesMap[platform];
+    return {
+      platform,
+      modelCount: models.length,
+      missingLimitsCount,
+      overrideCount,
+      savedUrl: src?.url || '',
+      savedUrlUpdatedAt: src?.updatedAt || null,
+      supportsPublicApi: platform === 'openrouter' || platform === 'sambanova',
+      models,
+    };
+  }).sort((a, b) => a.platform.localeCompare(b.platform));
+
+  return {
+    providers,
+    modelsForDropdown: Array.from(dropdownSet).sort((a, b) => a.localeCompare(b)),
+  };
+}
+
+function stripHtmlToText(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<\/?(?:tr|p|div|li|h[1-6]|br|table|thead|tbody)[^>]*>/gi, '\n')
+    .replace(/<\/?(?:td|th)[^>]*>/gi, ' | ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n')
+    .trim();
+}
+
+async function smartFetchDocText(rawUrl) {
+  if (!isSafeExternalHttpUrl(rawUrl)) {
+    return { ok: false, error: 'URL non valido o non consentito', text: '', sourceUrl: rawUrl };
+  }
+  const cleanUrl = rawUrl.trim();
+  const candidates = [cleanUrl];
+  if (!/\.(?:md|txt|json)(?:[?#]|$)/i.test(cleanUrl)) {
+    const noQuery = cleanUrl.split('#')[0].split('?')[0].replace(/\/+$/, '');
+    candidates.unshift(`${noQuery}.md`);
+  }
+  for (const candidate of candidates) {
+    try {
+      const res = await fetch(candidate, {
+        signal: AbortSignal.timeout(10_000),
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FLLMAPIConsole/1.0)' },
+      });
+      if (!res.ok) continue;
+      const ct = String(res.headers.get('content-type') || '').toLowerCase();
+      const raw = await res.text();
+      if (ct.includes('markdown') || ct.includes('text/plain') || candidate.endsWith('.md') || candidate.endsWith('.txt')) {
+        if (raw.trim().length >= 200) {
+          return { ok: true, text: raw.slice(0, 28_000), sourceUrl: candidate, method: 'direct_md' };
+        }
+      } else {
+        const plain = stripHtmlToText(raw);
+        if (plain.length >= 400 && /(rpm|rpd|tpm|tpd|rate limit|requests per|tokens per|context)/i.test(plain)) {
+          return { ok: true, text: plain.slice(0, 28_000), sourceUrl: candidate, method: 'direct_html' };
+        }
+      }
+    } catch {}
+  }
+  // Fallback: r.jina.ai reader
+  try {
+    const jinaUrl = `https://r.jina.ai/${cleanUrl}`;
+    const res = await fetch(jinaUrl, { signal: AbortSignal.timeout(12_000) });
+    if (res.ok) {
+      const raw = await res.text();
+      if (raw.trim().length >= 200 && /(rpm|rpd|tpm|tpd|rate limit|requests per|tokens per|context)/i.test(raw)) {
+        return { ok: true, text: raw.slice(0, 28_000), sourceUrl: cleanUrl, method: 'jina_ai' };
+      }
+    }
+  } catch {}
+  return { ok: false, error: 'Impossibile estrarre testo utile dalla pagina (prova a incollare la tabella manualmente)', text: '', sourceUrl: cleanUrl };
+}
+
+async function fetchPublicStructuredSpecs(platform, models) {
+  const map = new Map();
+  if (platform === 'openrouter') {
+    const res = await fetch('https://openrouter.ai/api/v1/models', { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return { ok: false, error: `OpenRouter API HTTP ${res.status}`, specs: map };
+    const data = await res.json();
+    const index = new Map((data?.data || []).map((m) => [String(m.id), m]));
+    for (const m of models) {
+      const entry = index.get(m.modelId);
+      if (!entry) continue;
+      const inputMods = Array.isArray(entry?.architecture?.input_modalities) ? entry.architecture.input_modalities : [];
+      const params = Array.isArray(entry?.supported_parameters) ? entry.supported_parameters : [];
+      map.set(m.modelId, {
+        contextWindow: Number.isInteger(entry.context_length) && entry.context_length > 0 ? entry.context_length : null,
+        supportsVision: inputMods.includes('image'),
+        supportsTools: params.includes('tools') || params.includes('tool_choice'),
+        sourceUrl: 'https://openrouter.ai/api/v1/models',
+      });
+    }
+    return { ok: true, specs: map, sourceUrl: 'https://openrouter.ai/api/v1/models' };
+  }
+  if (platform === 'sambanova') {
+    const res = await fetch('https://api.sambanova.ai/v1/models', { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return { ok: false, error: `SambaNova API HTTP ${res.status}`, specs: map };
+    const data = await res.json();
+    const index = new Map((data?.data || []).map((m) => [String(m.id), m]));
+    for (const m of models) {
+      const entry = index.get(m.modelId);
+      if (!entry) continue;
+      map.set(m.modelId, {
+        contextWindow: Number.isInteger(entry.context_length) && entry.context_length > 0 ? entry.context_length : null,
+        sourceUrl: 'https://api.sambanova.ai/v1/models',
+      });
+    }
+    return { ok: true, specs: map, sourceUrl: 'https://api.sambanova.ai/v1/models' };
+  }
+  return { ok: false, error: null, specs: map };
+}
+
+async function getUnifiedKeyViaAdmin(authUser) {
+  const r = await adminFetch(authUser, 'GET', '/api/settings/api-key', null, 8_000);
+  if (!r.ok || !r.data?.apiKey) return { ok: false, error: r.error || 'Impossibile leggere la unified API key' };
+  return { ok: true, apiKey: String(r.data.apiKey) };
+}
+
+async function callFreeLlmWebSearch(unifiedApiKey, query) {
+  try {
+    const res = await fetch(`${FREELLMAPI_ADMIN_URL}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${unifiedApiKey}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'web_search', arguments: { query, max_results: 5 } },
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return { ok: false, error: `MCP web_search HTTP ${res.status}`, results: [] };
+    const raw = await res.text();
+    let rpc = null;
+    if (raw.trim().startsWith('{')) {
+      rpc = JSON.parse(raw);
+    } else {
+      const dataLine = raw.split('\n').find((l) => l.startsWith('data:'));
+      if (dataLine) rpc = JSON.parse(dataLine.slice(5).trim());
+    }
+    const text = rpc?.result?.content?.find((c) => c.type === 'text')?.text;
+    const payload = text ? JSON.parse(text) : null;
+    return { ok: true, results: Array.isArray(payload?.results) ? payload.results : [], engine: payload?.engine || null };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err), results: [] };
+  }
+}
+
+function parseJsonObjectLenient(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  try { return JSON.parse(trimmed); } catch {}
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) {
+    try { return JSON.parse(fenced[1].trim()); } catch {}
+  }
+  const first = trimmed.indexOf('{');
+  const last = trimmed.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    try { return JSON.parse(trimmed.slice(first, last + 1)); } catch {}
+  }
+  return null;
+}
+
+const LIMITS_EXTRACTION_SYSTEM_PROMPT = [
+  'You extract FREE TIER API rate limits and model capabilities from provider documentation.',
+  'STRICT RULES:',
+  '- Extract ONLY free tier / $0 no-card / free trial limits. NEVER copy paid, Developer, Pro, Enterprise, or BYOK limits.',
+  '- If a value is not explicitly stated in the provided sources, return null for that field.',
+  '- Distinguish actual executable RPM from higher burst/public RPM when both appear; prefer executable and note the difference in `warning`.',
+  '- Distinguish account-shared daily caps from per-model caps in `scope` ("per_model" | "account_shared" | "unknown").',
+  '- Always include an exact verbatim `quote` and `sourceUrl` from the input sources.',
+  '- If two sources conflict, explain the conflict clearly in `warning`.',
+  '- Respond with valid JSON ONLY matching the requested schema.',
+].join('\n');
+
+async function runLimitsExtractionLlm(unifiedApiKey, model, platform, targetModels, sourceText, defaultSourceUrl) {
+  const modelList = targetModels.map((m) => `- ${m.modelId} (display: ${m.displayName})`).join('\n');
+  const userPrompt = [
+    `Provider: ${platform}`,
+    `Default source URL: ${defaultSourceUrl || 'manual paste'}`,
+    'Target models:',
+    modelList,
+    '',
+    'Return JSON with this exact shape:',
+    '{"proposals":[{"modelId":"exact target modelId","rpmLimit":number|null,"rpdLimit":number|null,"tpmLimit":number|null,"tpdLimit":number|null,"contextWindow":number|null,"supportsTools":boolean|null,"supportsVision":boolean|null,"tierFound":"free|free_trial|dynamic|paid_only|not_listed","scope":"per_model|account_shared|unknown","sourceUrl":string|null,"quote":string|null,"warning":string|null}]}',
+    '',
+    '--- SOURCES ---',
+    sourceText.slice(0, 32_000),
+    '--- END SOURCES ---',
+  ].join('\n');
+
+  const res = await fetch(`${FREELLMAPI_ADMIN_URL}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${unifiedApiKey}`,
+    },
+    body: JSON.stringify({
+      model: model || 'auto',
+      temperature: 0,
+      max_tokens: 2048,
+      messages: [
+        { role: 'system', content: LIMITS_EXTRACTION_SYSTEM_PROMPT },
+        { role: 'user', content: userPrompt },
+      ],
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return { ok: false, error: data?.error?.message || `Chat completion HTTP ${res.status}` };
+  }
+  const content = data?.choices?.[0]?.message?.content || '';
+  const parsed = parseJsonObjectLenient(content);
+  if (!parsed || !Array.isArray(parsed.proposals)) {
+    return { ok: false, error: 'Risposta modello non è un JSON valido con campo proposals' };
+  }
+  return { ok: true, modelUsed: data?.model || model || 'auto', proposals: parsed.proposals };
+}
+
+async function runDecisionVerification(authUser, decisionModel, sourceText, modelRow, proposal) {
+  const proposedSummary = {
+    rpmLimit: proposal.rpmLimit,
+    rpdLimit: proposal.rpdLimit,
+    tpmLimit: proposal.tpmLimit,
+    tpdLimit: proposal.tpdLimit,
+    contextWindow: proposal.contextWindow,
+    supportsTools: proposal.supportsTools,
+    supportsVision: proposal.supportsVision,
+    tierFound: proposal.tierFound,
+    scope: proposal.scope,
+    quote: proposal.quote,
+  };
+  const currentSummary = {
+    rpmLimit: modelRow.rpmLimit,
+    rpdLimit: modelRow.rpdLimit,
+    tpmLimit: modelRow.tpmLimit,
+    tpdLimit: modelRow.tpdLimit,
+    contextWindow: modelRow.contextWindow,
+    supportsTools: modelRow.supportsTools,
+    supportsVision: modelRow.supportsVision,
+  };
+  const state = [
+    `Provider: ${modelRow.platform}`,
+    `Model: ${modelRow.modelId}`,
+    `Current DB values: ${JSON.stringify(currentSummary)}`,
+    `Proposed update: ${JSON.stringify(proposedSummary)}`,
+    `Source excerpt:\n${sourceText.slice(0, 8_000)}`,
+  ].join('\n\n');
+  const body = {
+    ...(decisionModel && decisionModel !== 'auto' ? { model: decisionModel } : {}),
+    state,
+    question: 'Evaluate whether the proposed update accurately reflects the FREE TIER (not paid, Developer, Pro, BYOK, or outdated code example) executable limits for this exact provider and model based on the source excerpt.',
+    options: ['solid_free_tier', 'ambiguous_or_conflicting', 'wrong_tier_or_unverified'],
+  };
+  const r = await adminFetch(authUser, 'POST', '/api/decisions/try', body, 20_000);
+  if (!r.ok) return null;
+  const ans = r.data?.answers?.answer || {};
+  return {
+    choice: ans.choice || null,
+    confidence: typeof ans.confidence === 'number' ? ans.confidence : null,
+    model: r.data?.model || decisionModel || 'auto',
+  };
 }
 
 const MONTHLY_POOL_PLATFORMS = new Set([
@@ -3955,7 +4401,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // 7c. REST Admin Bridge: Toggle models.enabled (PATCH /api/models/:id)
+  // 7c. REST Admin Bridge: Update allowed model fields (PATCH /api/models/:id)
   const adminModelMatch = url.pathname.match(/^\/api\/admin\/models\/(\d+)$/);
   if (req.method === 'PATCH' && adminModelMatch) {
     const modelId = Number(adminModelMatch[1]);
@@ -3964,15 +4410,246 @@ const server = http.createServer((req, res) => {
     req.on('end', async () => {
       try {
         const parsed = JSON.parse(body || '{}');
-        if (typeof parsed.enabled !== 'boolean') {
-          sendJson(400, { error: 'Campo `enabled` (boolean) richiesto' });
+        const { patch, error } = sanitizeModelPatchPayload(parsed);
+        if (error) {
+          sendJson(400, { error });
           return;
         }
-        const r = await adminFetch(authUser, 'PATCH', `/api/models/${modelId}`, { enabled: parsed.enabled });
+        const r = await adminFetch(authUser, 'PATCH', `/api/models/${modelId}`, patch);
         if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
         sendJson(200, r.data);
       } catch (err) {
         sendJson(400, { error: 'JSON non valido', details: err.message });
+      }
+    });
+    return;
+  }
+
+  // 7f. Limits Sync tab: read inventory + saved provider doc URLs
+  if (req.method === 'GET' && url.pathname === '/api/limits') {
+    const db = getDbInstance();
+    if (!db) {
+      sendJson(200, { connected: false, adminStatus: getAdminStatus(authUser), providers: [], modelsForDropdown: [] });
+      return;
+    }
+    try {
+      const inv = computeLimitsInventory(db);
+      sendJson(200, { connected: true, adminStatus: getAdminStatus(authUser), ...inv });
+    } finally {
+      if (typeof db.close === 'function') db.close();
+    }
+    return;
+  }
+
+  // 7g. Save/delete manual priority documentation URL per provider (provider-sources.json, never writes SQLite)
+  if (req.method === 'PUT' && url.pathname === '/api/limits/sources') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const { platform, url: docUrl } = JSON.parse(body || '{}');
+        const plat = String(platform || '').trim().toLowerCase();
+        if (!plat || !/^[a-z0-9][a-z0-9_-]{0,49}$/.test(plat)) {
+          sendJson(400, { error: 'Provider non valido' });
+          return;
+        }
+        const cleanUrl = String(docUrl || '').trim();
+        const sources = getProviderSources();
+        if (!cleanUrl) {
+          delete sources[plat];
+        } else {
+          if (!isSafeExternalHttpUrl(cleanUrl)) {
+            sendJson(400, { error: 'URL non valido (richiesto http/https pubblico)' });
+            return;
+          }
+          sources[plat] = { url: cleanUrl, updatedAt: new Date().toISOString() };
+        }
+        saveProviderSources(sources);
+        sendJson(200, { success: true, platform: plat, url: cleanUrl });
+      } catch (err) {
+        sendJson(400, { error: 'JSON non valido', details: err.message });
+      }
+    });
+    return;
+  }
+
+  // 7h. List Decision models via REST Admin for dropdown
+  if (req.method === 'GET' && url.pathname === '/api/admin/decisions/models') {
+    (async () => {
+      const r = await adminFetch(authUser, 'GET', '/api/decisions/models', null, 10_000);
+      if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+      sendJson(200, { models: Array.isArray(r.data) ? r.data : [] });
+    })().catch((err) => sendJson(500, { error: err.message }));
+    return;
+  }
+
+  // 7i. Propose limit/capability updates for one provider (Propose -> Review -> Apply; never writes DB)
+  if (req.method === 'POST' && url.pathname === '/api/admin/limits/propose') {
+    let body = '';
+    req.on('data', chunk => {
+      body += chunk;
+      if (body.length > 250_000) req.destroy();
+    });
+    req.on('end', async () => {
+      try {
+        const input = JSON.parse(body || '{}');
+        const platform = String(input.platform || '').trim().toLowerCase();
+        if (!platform) return sendJson(400, { error: 'Provider mancante' });
+
+        const db = getDbInstance();
+        if (!db) return sendJson(503, { error: 'Database SQLite non disponibile' });
+        let inv;
+        try { inv = computeLimitsInventory(db); } finally { if (typeof db.close === 'function') db.close(); }
+        const prov = inv.providers.find((p) => p.platform === platform);
+        if (!prov) return sendJson(404, { error: `Nessun modello attivo trovato per "${platform}"` });
+
+        const modelFilter = input.model ? String(input.model).trim() : 'auto';
+        const useDecision = Boolean(input.useDecision);
+        const decisionModel = input.decisionModel ? String(input.decisionModel).trim() : 'auto';
+        const pastedText = typeof input.pastedText === 'string' ? input.pastedText.trim().slice(0, 100_000) : '';
+        const customUrl = typeof input.customUrl === 'string' && input.customUrl.trim() ? input.customUrl.trim() : prov.savedUrl;
+
+        const warnings = [];
+        let sourceUsed = null;
+        let sourceUrl = null;
+        let sourceText = '';
+        let structuredSpecs = new Map();
+
+        // Always fetch deterministic public structured API specs when available (zero LLM hallucinations for context/tools/vision)
+        if (prov.supportsPublicApi && !pastedText) {
+          const pub = await fetchPublicStructuredSpecs(platform, prov.models);
+          if (pub.ok) {
+            structuredSpecs = pub.specs;
+          } else if (pub.error) {
+            warnings.push(pub.error);
+          }
+        }
+
+        // Resolve text source priority: 1) pastedText, 2) custom/saved URL, 3) web_search MCP
+        let unifiedKey = null;
+        const needLlm = Boolean(pastedText || customUrl || input.useWebSearch !== false);
+        if (needLlm && getAdminStatus(authUser).connected) {
+          const kr = await getUnifiedKeyViaAdmin(authUser);
+          if (kr.ok) unifiedKey = kr.apiKey;
+          else warnings.push(`Estrazione LLM non disponibile: ${kr.error}`);
+        }
+
+        if (pastedText) {
+          sourceUsed = 'manual_paste';
+          sourceUrl = null;
+          sourceText = pastedText;
+        } else if (customUrl) {
+          const fetched = await smartFetchDocText(customUrl);
+          if (fetched.ok) {
+            sourceUsed = fetched.method;
+            sourceUrl = fetched.sourceUrl;
+            sourceText = fetched.text;
+          } else {
+            warnings.push(fetched.error || 'Impossibile leggere URL salvato');
+          }
+        } else if (unifiedKey && input.useWebSearch !== false) {
+          const searchRes = await callFreeLlmWebSearch(unifiedKey, `${platform} api free tier rate limits rpm rpd tpm tpd docs`);
+          if (searchRes.ok && searchRes.results.length > 0) {
+            const topUrl = searchRes.results[0]?.url;
+            if (topUrl) {
+              const fetched = await smartFetchDocText(topUrl);
+              if (fetched.ok) {
+                sourceUsed = `${fetched.method}+search`;
+                sourceUrl = fetched.sourceUrl;
+                sourceText = fetched.text;
+              }
+            }
+            if (!sourceText) {
+              sourceUsed = 'web_search_snippets';
+              sourceUrl = searchRes.results[0]?.url || null;
+              sourceText = searchRes.results.map((r) => `[Source: ${r.url}]\n${r.title}\n${r.content || ''}`).join('\n\n');
+            }
+          } else {
+            warnings.push(searchRes.error || 'Nessun risultato dal web search');
+          }
+        }
+
+        // Run LLM extraction if we have text + unified key
+        const llmByModel = new Map();
+        let llmModelUsed = null;
+        if (sourceText && unifiedKey) {
+          const ext = await runLimitsExtractionLlm(unifiedKey, modelFilter, platform, prov.models, sourceText, sourceUrl);
+          if (ext.ok) {
+            llmModelUsed = ext.modelUsed;
+            for (const p of ext.proposals) {
+              if (p?.modelId) llmByModel.set(String(p.modelId), p);
+            }
+          } else {
+            warnings.push(`Estrazione LLM fallita: ${ext.error}`);
+          }
+        }
+
+        // Merge current model rows + deterministic public API + LLM extraction into reviewable proposals
+        const proposals = [];
+        for (const m of prov.models) {
+          const pub = structuredSpecs.get(m.modelId) || null;
+          const llm = llmByModel.get(m.modelId) || null;
+          if (!pub && !llm) continue;
+
+          const toIntOrNull = (v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null);
+          const toBoolOrNull = (v) => (typeof v === 'boolean' ? v : null);
+
+          const proposed = {
+            rpmLimit: toIntOrNull(llm?.rpmLimit),
+            rpdLimit: toIntOrNull(llm?.rpdLimit),
+            tpmLimit: toIntOrNull(llm?.tpmLimit),
+            tpdLimit: toIntOrNull(llm?.tpdLimit),
+            contextWindow: pub?.contextWindow ?? toIntOrNull(llm?.contextWindow),
+            supportsTools: pub?.supportsTools !== undefined ? pub.supportsTools : toBoolOrNull(llm?.supportsTools),
+            supportsVision: pub?.supportsVision !== undefined ? pub.supportsVision : toBoolOrNull(llm?.supportsVision),
+          };
+          const proposedDiff = {};
+          for (const f of EDITABLE_LIMIT_FIELDS) {
+            if (proposed[f] !== null && proposed[f] !== m[f]) {
+              proposedDiff[f] = proposed[f];
+            }
+          }
+          const item = {
+            modelDbId: m.modelDbId,
+            platform: m.platform,
+            modelId: m.modelId,
+            displayName: m.displayName,
+            current: {
+              rpmLimit: m.rpmLimit, rpdLimit: m.rpdLimit, tpmLimit: m.tpmLimit, tpdLimit: m.tpdLimit,
+              contextWindow: m.contextWindow, supportsTools: m.supportsTools, supportsVision: m.supportsVision,
+            },
+            proposed,
+            hasDiff: Object.keys(proposedDiff).length > 0,
+            changedFields: Object.keys(proposedDiff),
+            tierFound: llm?.tierFound || (pub ? 'public_api' : 'not_listed'),
+            scope: llm?.scope || 'unknown',
+            sourceUrl: llm?.sourceUrl || pub?.sourceUrl || sourceUrl || null,
+            quote: llm?.quote || (pub ? `Official public API (${pub.sourceUrl})` : null),
+            warning: llm?.warning || null,
+            structuredApplied: Boolean(pub),
+            decisionCheck: null,
+          };
+          if (useDecision && item.hasDiff && llm && sourceText && getAdminStatus(authUser).connected) {
+            item.decisionCheck = await runDecisionVerification(authUser, decisionModel, sourceText, m, item);
+          }
+          proposals.push(item);
+        }
+
+        if (proposals.length === 0 && warnings.length === 0) {
+          warnings.push('Nessuna proposta estratta per i modelli attivi di questo provider.');
+        }
+
+        sendJson(200, {
+          platform,
+          sourceUsed: sourceUsed || (structuredSpecs.size > 0 ? 'public_api' : 'none'),
+          sourceUrl: sourceUrl || (structuredSpecs.size > 0 ? `https://${platform === 'openrouter' ? 'openrouter.ai' : 'api.sambanova.ai'}/api/v1/models` : null),
+          modelUsed: llmModelUsed,
+          decisionUsed: useDecision,
+          warnings,
+          proposals,
+        });
+      } catch (err) {
+        sendJson(500, { error: 'Errore durante analisi limiti', details: err.message });
       }
     });
     return;
@@ -4058,4 +4735,5 @@ export {
   inferModelMaker,
   buildBenchmarksSnapshot,
   matchModelsWithBenchmarks,
+  sanitizeModelPatchPayload,
 };
