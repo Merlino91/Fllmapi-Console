@@ -1683,6 +1683,439 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
   }
 }
 
+const QUOTA_OBSERVATION_WINDOW_MIN = 10;
+const QUOTA_OBSERVATION_WINDOW_MS = QUOTA_OBSERVATION_WINDOW_MIN * 60_000;
+const QUOTA_MIN_FORECAST_REQUESTS = 3;
+const QUOTA_WARNING_REMAINING_RATIO = 0.2;
+const QUOTA_WARNING_EXHAUSTION_MS = 2 * 60 * 60_000;
+
+function estimateQuotaExhaustionIso(remaining, ratePerMin, resetIso, nowMs) {
+  if (ratePerMin == null || !Number.isFinite(ratePerMin) || ratePerMin <= 0) return null;
+  if (remaining == null || !Number.isFinite(remaining) || remaining <= 0) return null;
+  const minutesUntilEmpty = remaining / ratePerMin;
+  const ms = nowMs + Math.ceil(minutesUntilEmpty * 60) * 1000;
+  const resetMs = resetIso ? Date.parse(resetIso) : Infinity;
+  if (!Number.isFinite(ms) || Number.isNaN(resetMs) || ms >= resetMs || ms <= nowMs) return null;
+  return new Date(ms).toISOString();
+}
+
+export function computeCatalogStatus(db) {
+  const empty = { tier: null, version: null, lastSyncMs: null, lastError: null };
+  try {
+    const cols = getTableColumns(db, 'settings');
+    if (!cols.has('key') || !cols.has('value')) return empty;
+    const rows = db.prepare(`
+      SELECT key, value FROM settings
+      WHERE key IN ('catalog_applied_tier', 'catalog_applied_version', 'catalog_last_sync_ms', 'catalog_last_error')
+    `).all();
+    const map = new Map(rows.map((r) => [r.key, r.value]));
+    const rawSync = map.get('catalog_last_sync_ms');
+    const syncNum = rawSync != null && String(rawSync).trim() !== '' ? Number(rawSync) : NaN;
+    const rawTier = map.get('catalog_applied_tier');
+    const rawVersion = map.get('catalog_applied_version');
+    const rawError = map.get('catalog_last_error');
+    return {
+      tier: rawTier ? String(rawTier).trim() || null : null,
+      version: rawVersion ? String(rawVersion).trim() || null : null,
+      lastSyncMs: Number.isFinite(syncNum) && syncNum > 0 ? Math.round(syncNum) : null,
+      lastError: rawError ? String(rawError).trim() || null : null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function computeQuotaState(db, nowMs = Date.now()) {
+  const empty = {
+    windowMinutes: QUOTA_OBSERVATION_WINDOW_MIN,
+    minForecastRequests: QUOTA_MIN_FORECAST_REQUESTS,
+    totalEntries: 0,
+    activeEntries: 0,
+    warningCount: 0,
+    staleCount: 0,
+    unknownCount: 0,
+    entries: [],
+  };
+  const pqsCols = getTableColumns(db, 'provider_quota_state');
+  if (!pqsCols.has('platform') || !pqsCols.has('quota_pool_key') || !pqsCols.has('metric')) {
+    return empty;
+  }
+
+  const keyLabels = new Map();
+  try {
+    const keyCols = getTableColumns(db, 'api_keys');
+    if (keyCols.has('id')) {
+      const selLabel = keyCols.has('label') ? 'label' : "'' AS label";
+      for (const k of db.prepare(`SELECT id, ${selLabel} FROM api_keys`).all()) {
+        keyLabels.set(Number(k.id), k.label || null);
+      }
+    }
+  } catch {}
+
+  // Recent 10m request counts per platform::pool (mirrors FreeLLMAPI quota-outlook.ts pool aggregation)
+  const recentByPlatformPool = new Map();
+  try {
+    const rluCols = getTableColumns(db, 'rate_limit_usage');
+    if (rluCols.has('platform') && rluCols.has('kind') && rluCols.has('created_at_ms')) {
+      const sinceMs = nowMs - QUOTA_OBSERVATION_WINDOW_MS;
+      const selModel = rluCols.has('model_id') ? 'model_id' : "'' AS model_id";
+      const rows = db.prepare(`
+        SELECT platform, ${selModel}, COUNT(*) AS cnt
+        FROM rate_limit_usage
+        WHERE kind = 'request' AND created_at_ms > ? AND created_at_ms <= ?
+        GROUP BY platform${rluCols.has('model_id') ? ', model_id' : ''}
+      `).all(sinceMs, nowMs);
+      for (const r of rows) {
+        const cnt = Number(r.cnt ?? 0);
+        if (!cnt) continue;
+        const pool = inferPoolForPlatform(r.platform, r.model_id);
+        const ppKey = `${r.platform}\0${pool}`;
+        recentByPlatformPool.set(ppKey, (recentByPlatformPool.get(ppKey) ?? 0) + cnt);
+      }
+    }
+  } catch {}
+
+  const selKeyId = pqsCols.has('key_id') ? 'key_id' : 'NULL AS key_id';
+  const selLimit = pqsCols.has('limit_value') ? 'limit_value' : 'NULL AS limit_value';
+  const selRem = pqsCols.has('remaining_value') ? 'remaining_value' : 'NULL AS remaining_value';
+  const selReset = pqsCols.has('reset_at') ? 'reset_at' : 'NULL AS reset_at';
+  const selStrategy = pqsCols.has('reset_strategy') ? 'reset_strategy' : "'unknown' AS reset_strategy";
+  const selSource = pqsCols.has('source') ? 'source' : "'probe' AS source";
+  const selConf = pqsCols.has('confidence') ? 'confidence' : '0 AS confidence';
+  const selNotes = pqsCols.has('notes') ? 'notes' : 'NULL AS notes';
+  const selObserved = pqsCols.has('observed_at') ? 'observed_at' : 'NULL AS observed_at';
+
+  let rawRows = [];
+  try {
+    rawRows = db.prepare(`
+      SELECT platform, ${selKeyId}, quota_pool_key, metric, ${selLimit}, ${selRem},
+             ${selReset}, ${selStrategy}, ${selSource}, ${selConf}, ${selNotes}, ${selObserved}
+      FROM provider_quota_state
+      ORDER BY platform ASC, quota_pool_key ASC, metric ASC
+    `).all();
+  } catch {
+    return empty;
+  }
+
+  let activeEntries = 0;
+  let warningCount = 0;
+  let staleCount = 0;
+  let unknownCount = 0;
+
+  const entries = rawRows.map((row) => {
+    const keyId = row.key_id != null ? Number(row.key_id) : null;
+    const keyLabel = keyId != null ? (keyLabels.get(keyId) ?? null) : null;
+    const limitValue = row.limit_value != null && Number.isFinite(Number(row.limit_value)) ? Number(row.limit_value) : null;
+    const remainingValue = row.remaining_value != null && Number.isFinite(Number(row.remaining_value)) ? Number(row.remaining_value) : null;
+    const confidence = row.confidence != null && Number.isFinite(Number(row.confidence)) ? Number(row.confidence) : 0;
+    const observedAt = normalizeResetIso(row.observed_at);
+    const resetAt = normalizeResetIso(row.reset_at);
+    const obsMs = observedAt ? Date.parse(observedAt) : NaN;
+    const resetMs = resetAt ? Date.parse(resetAt) : NaN;
+    const ageMin = Number.isFinite(obsMs) && obsMs <= nowMs ? Math.round(((nowMs - obsMs) / 60_000) * 10) / 10 : null;
+
+    const validBounds = limitValue != null && limitValue > 0 && remainingValue != null && remainingValue >= 0 && remainingValue <= limitValue;
+    const isStale = !Number.isFinite(obsMs) || obsMs > nowMs || (nowMs - obsMs) > QUOTA_OBSERVATION_WINDOW_MS || (Number.isFinite(resetMs) && resetMs <= nowMs);
+    let unavailableReason = null;
+    if (!validBounds) unavailableReason = 'quota_not_reported';
+    else if (isStale) unavailableReason = 'stale_observation';
+    else if (confidence < 0.7) unavailableReason = 'low_confidence';
+    else if (!Number.isFinite(resetMs)) unavailableReason = 'reset_not_reported';
+
+    const poolKey = String(row.quota_pool_key || '');
+    const ppKey = `${row.platform}\0${poolKey}`;
+    const recentRequests = recentByPlatformPool.get(ppKey) ?? 0;
+    const isReqMetric = row.metric === 'requests';
+    const ratePerMin = isReqMetric ? Math.round((recentRequests / QUOTA_OBSERVATION_WINDOW_MIN) * 100) / 100 : null;
+
+    const canForecast = isReqMetric && unavailableReason === null && recentRequests >= QUOTA_MIN_FORECAST_REQUESTS && remainingValue > 0;
+    const estimatedExhaustionAt = canForecast ? estimateQuotaExhaustionIso(remainingValue, ratePerMin, resetAt, nowMs) : null;
+
+    let status = 'unknown';
+    if (unavailableReason === 'quota_not_reported') status = 'unknown';
+    else if (unavailableReason === 'stale_observation') status = 'stale';
+    else if (unavailableReason) status = 'unavailable';
+    else if (remainingValue === 0) status = 'exhausted';
+    else if (!isReqMetric) status = 'observed';
+    else if (recentRequests < QUOTA_MIN_FORECAST_REQUESTS) status = 'insufficient_data';
+    else status = estimatedExhaustionAt ? 'forecast' : 'resets_first';
+
+    let warning = null;
+    if (unavailableReason === null && validBounds) {
+      if (remainingValue / limitValue < QUOTA_WARNING_REMAINING_RATIO) warning = 'low_balance';
+      else if (estimatedExhaustionAt && (Date.parse(estimatedExhaustionAt) - nowMs) <= QUOTA_WARNING_EXHAUSTION_MS) warning = 'exhausting_soon';
+    }
+
+    const remainingPct = validBounds ? Math.round((remainingValue / limitValue) * 100) : null;
+
+    if (unavailableReason === 'quota_not_reported') unknownCount += 1;
+    else if (unavailableReason === 'stale_observation') staleCount += 1;
+    else activeEntries += 1;
+    if (warning) warningCount += 1;
+
+    return {
+      platform: String(row.platform),
+      keyId,
+      keyLabel,
+      quotaPoolKey: poolKey,
+      metric: String(row.metric),
+      limitValue,
+      remainingValue,
+      remainingPct,
+      resetAt,
+      resetStrategy: String(row.reset_strategy || 'unknown'),
+      source: String(row.source || 'probe'),
+      confidence,
+      notes: row.notes ? String(row.notes) : null,
+      observedAt,
+      ageMin,
+      stale: isStale,
+      unavailableReason,
+      recentRequests,
+      ratePerMin,
+      estimatedExhaustionAt,
+      status,
+      warning,
+    };
+  });
+
+  const statusRank = (e) => {
+    if (e.warning) return 0;
+    if (e.status === 'exhausted') return 0;
+    if (e.unavailableReason === null) return 1;
+    if (e.unavailableReason === 'reset_not_reported' || e.unavailableReason === 'low_confidence') return 2;
+    if (e.unavailableReason === 'stale_observation') return 3;
+    return 4;
+  };
+  entries.sort((a, b) =>
+    statusRank(a) - statusRank(b)
+    || (a.remainingPct ?? 101) - (b.remainingPct ?? 101)
+    || a.platform.localeCompare(b.platform)
+    || a.quotaPoolKey.localeCompare(b.quotaPoolKey)
+    || a.metric.localeCompare(b.metric));
+
+  return {
+    windowMinutes: QUOTA_OBSERVATION_WINDOW_MIN,
+    minForecastRequests: QUOTA_MIN_FORECAST_REQUESTS,
+    totalEntries: entries.length,
+    activeEntries,
+    warningCount,
+    staleCount,
+    unknownCount,
+    entries,
+  };
+}
+
+export function computeCacheStatus(db, nowMs = Date.now()) {
+  const empty = {
+    available: false,
+    totalEntries: 0,
+    activeEntries: 0,
+    expiredEntries: 0,
+    totalHits: 0,
+    savedPromptTokens: 0,
+    savedCompletionTokens: 0,
+    savedTotalTokens: 0,
+    topModels: [],
+    topEntries: [],
+  };
+  const cols = getTableColumns(db, 'response_cache');
+  if (!cols.has('cache_key') || !cols.has('platform') || !cols.has('model_id')) {
+    return empty;
+  }
+
+  const promptExpr = cols.has('prompt_tokens') ? 'COALESCE(prompt_tokens, 0)' : '0';
+  const compExpr = cols.has('completion_tokens') ? 'COALESCE(completion_tokens, 0)' : '0';
+  const hitExpr = cols.has('hit_count') ? 'COALESCE(hit_count, 0)' : '0';
+  const expExpr = cols.has('expires_at_ms') ? 'COALESCE(expires_at_ms, 0)' : '0';
+  const createdExpr = cols.has('created_at_ms') ? 'created_at_ms' : 'NULL';
+  const lastHitExpr = cols.has('last_hit_at_ms') ? 'last_hit_at_ms' : 'NULL';
+
+  try {
+    const agg = db.prepare(`
+      SELECT
+        COUNT(*) AS total_entries,
+        SUM(CASE WHEN ${expExpr} > ? THEN 1 ELSE 0 END) AS active_entries,
+        SUM(${hitExpr}) AS total_hits,
+        SUM(${hitExpr} * ${promptExpr}) AS saved_prompt_tokens,
+        SUM(${hitExpr} * ${compExpr}) AS saved_completion_tokens
+      FROM response_cache
+    `).get(nowMs);
+
+    const totalEntries = Number(agg?.total_entries ?? 0);
+    const activeEntries = Number(agg?.active_entries ?? 0);
+    const totalHits = Number(agg?.total_hits ?? 0);
+    const savedPromptTokens = Number(agg?.saved_prompt_tokens ?? 0);
+    const savedCompletionTokens = Number(agg?.saved_completion_tokens ?? 0);
+
+    const topModels = db.prepare(`
+      SELECT
+        platform,
+        model_id,
+        COUNT(*) AS entries,
+        SUM(CASE WHEN ${expExpr} > ? THEN 1 ELSE 0 END) AS active_entries,
+        SUM(${hitExpr}) AS hits,
+        SUM(${hitExpr} * ${promptExpr}) AS saved_prompt_tokens,
+        SUM(${hitExpr} * ${compExpr}) AS saved_completion_tokens,
+        MAX(${lastHitExpr}) AS last_hit_at_ms
+      FROM response_cache
+      GROUP BY platform, model_id
+      ORDER BY hits DESC, (saved_prompt_tokens + saved_completion_tokens) DESC, entries DESC
+      LIMIT 12
+    `).all(nowMs).map((r) => {
+      const sp = Number(r.saved_prompt_tokens ?? 0);
+      const sc = Number(r.saved_completion_tokens ?? 0);
+      return {
+        platform: String(r.platform),
+        modelId: String(r.model_id),
+        entries: Number(r.entries ?? 0),
+        activeEntries: Number(r.active_entries ?? 0),
+        hits: Number(r.hits ?? 0),
+        savedPromptTokens: sp,
+        savedCompletionTokens: sc,
+        savedTotalTokens: sp + sc,
+        lastHitAtMs: r.last_hit_at_ms != null ? Number(r.last_hit_at_ms) : null,
+      };
+    });
+
+    const topEntries = db.prepare(`
+      SELECT
+        cache_key,
+        platform,
+        model_id,
+        ${promptExpr} AS prompt_tokens,
+        ${compExpr} AS completion_tokens,
+        ${hitExpr} AS hit_count,
+        ${createdExpr} AS created_at_ms,
+        ${lastHitExpr} AS last_hit_at_ms,
+        ${expExpr} AS expires_at_ms
+      FROM response_cache
+      ORDER BY hit_count DESC, COALESCE(${lastHitExpr}, ${createdExpr}, 0) DESC
+      LIMIT 10
+    `).all().map((r) => {
+      const expMs = Number(r.expires_at_ms ?? 0);
+      return {
+        cacheKeyShort: String(r.cache_key || '').slice(0, 10),
+        platform: String(r.platform),
+        modelId: String(r.model_id),
+        promptTokens: Number(r.prompt_tokens ?? 0),
+        completionTokens: Number(r.completion_tokens ?? 0),
+        hitCount: Number(r.hit_count ?? 0),
+        createdAtMs: r.created_at_ms != null ? Number(r.created_at_ms) : null,
+        lastHitAtMs: r.last_hit_at_ms != null ? Number(r.last_hit_at_ms) : null,
+        expiresAtMs: expMs > 0 ? expMs : null,
+        isExpired: expMs <= nowMs,
+      };
+    });
+
+    return {
+      available: true,
+      totalEntries,
+      activeEntries,
+      expiredEntries: Math.max(0, totalEntries - activeEntries),
+      totalHits,
+      savedPromptTokens,
+      savedCompletionTokens,
+      savedTotalTokens: savedPromptTokens + savedCompletionTokens,
+      topModels,
+      topEntries,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function computeDisabledModels(db) {
+  const empty = {
+    total: 0,
+    counts: { retiredUpstream: 0, catalogDisabled: 0, userDeleted: 0 },
+    items: [],
+  };
+
+  const merged = new Map();
+
+  try {
+    const modelCols = getTableColumns(db, 'models');
+    if (modelCols.has('platform') && modelCols.has('model_id') && modelCols.has('enabled')) {
+      const selDisplay = modelCols.has('display_name') ? 'display_name' : 'model_id AS display_name';
+      const selSize = modelCols.has('size_label') ? 'size_label' : "'' AS size_label";
+      const disabledRows = db.prepare(`
+        SELECT platform, model_id, ${selDisplay}, ${selSize}
+        FROM models
+        WHERE enabled = 0
+        ORDER BY platform ASC, model_id ASC
+      `).all();
+      for (const r of disabledRows) {
+        const key = `${r.platform}\0${r.model_id}`;
+        merged.set(key, {
+          platform: String(r.platform),
+          modelId: String(r.model_id),
+          displayName: String(r.display_name || r.model_id),
+          sizeLabel: r.size_label ? String(r.size_label) : null,
+          category: 'catalogDisabled',
+          source: null,
+          reason: null,
+          catalogAck: false,
+          tombstonedAt: null,
+          presentInModelsTable: true,
+        });
+      }
+    }
+  } catch {}
+
+  try {
+    const tombCols = getTableColumns(db, 'catalog_model_tombstones');
+    if (tombCols.has('platform') && tombCols.has('model_id')) {
+      const whereKind = tombCols.has('kind') ? "WHERE kind = 'chat'" : '';
+      const selSource = tombCols.has('source') ? 'source' : "'user' AS source";
+      const selReason = tombCols.has('reason') ? 'reason' : 'NULL AS reason';
+      const selAck = tombCols.has('catalog_ack') ? 'catalog_ack' : '0 AS catalog_ack';
+      const selCreated = tombCols.has('created_at') ? 'created_at' : 'NULL AS created_at';
+      const tombRows = db.prepare(`
+        SELECT platform, model_id, ${selSource}, ${selReason}, ${selAck}, ${selCreated}
+        FROM catalog_model_tombstones
+        ${whereKind}
+      `).all();
+      for (const r of tombRows) {
+        const key = `${r.platform}\0${r.model_id}`;
+        const source = r.source ? String(r.source) : 'user';
+        const category = source === 'upstream_eol' ? 'retiredUpstream' : 'userDeleted';
+        const prev = merged.get(key);
+        merged.set(key, {
+          platform: String(r.platform),
+          modelId: String(r.model_id),
+          displayName: prev?.displayName || String(r.model_id),
+          sizeLabel: prev?.sizeLabel || null,
+          category,
+          source,
+          reason: r.reason ? String(r.reason).trim() || null : null,
+          catalogAck: Boolean(Number(r.catalog_ack ?? 0)),
+          tombstonedAt: r.created_at ? String(r.created_at) : null,
+          presentInModelsTable: Boolean(prev?.presentInModelsTable),
+        });
+      }
+    }
+  } catch {}
+
+  const items = Array.from(merged.values());
+  const catRank = { retiredUpstream: 0, catalogDisabled: 1, userDeleted: 2 };
+  items.sort((a, b) =>
+    (catRank[a.category] ?? 9) - (catRank[b.category] ?? 9)
+    || a.platform.localeCompare(b.platform)
+    || a.modelId.localeCompare(b.modelId));
+
+  const counts = { retiredUpstream: 0, catalogDisabled: 0, userDeleted: 0 };
+  for (const item of items) {
+    if (counts[item.category] != null) counts[item.category] += 1;
+  }
+
+  return {
+    total: items.length,
+    counts,
+    items,
+  };
+}
+
 export function queryDatabase(options = {}) {
   const db = getDbInstance();
   if (!db) {
@@ -1696,6 +2129,10 @@ export function queryDatabase(options = {}) {
       recentAttempts: [],
       tokenUsage: null,
       analytics: null,
+      catalogStatus: { tier: null, version: null, lastSyncMs: null, lastError: null },
+      quotaState: { windowMinutes: QUOTA_OBSERVATION_WINDOW_MIN, minForecastRequests: QUOTA_MIN_FORECAST_REQUESTS, totalEntries: 0, activeEntries: 0, warningCount: 0, staleCount: 0, unknownCount: 0, entries: [] },
+      cacheStatus: { available: false, totalEntries: 0, activeEntries: 0, expiredEntries: 0, totalHits: 0, savedPromptTokens: 0, savedCompletionTokens: 0, savedTotalTokens: 0, topModels: [], topEntries: [] },
+      disabledModels: { total: 0, counts: { retiredUpstream: 0, catalogDisabled: 0, userDeleted: 0 }, items: [] },
     };
   }
 
@@ -1827,6 +2264,10 @@ export function queryDatabase(options = {}) {
       rateLimitedKeysByPlatform,
     });
     const analytics = computeAnalytics(db, options);
+    const catalogStatus = computeCatalogStatus(db);
+    const quotaState = computeQuotaState(db, nowMs);
+    const cacheStatus = computeCacheStatus(db, nowMs);
+    const disabledModels = computeDisabledModels(db);
 
     if (typeof db.close === 'function') db.close();
 
@@ -1852,6 +2293,10 @@ export function queryDatabase(options = {}) {
       recentAttempts,
       tokenUsage,
       analytics,
+      catalogStatus,
+      quotaState,
+      cacheStatus,
+      disabledModels,
     };
   } catch (err) {
     if (db && typeof db.close === 'function') db.close();
@@ -1865,6 +2310,10 @@ export function queryDatabase(options = {}) {
       recentAttempts: [],
       tokenUsage: null,
       analytics: null,
+      catalogStatus: { tier: null, version: null, lastSyncMs: null, lastError: null },
+      quotaState: { windowMinutes: QUOTA_OBSERVATION_WINDOW_MIN, minForecastRequests: QUOTA_MIN_FORECAST_REQUESTS, totalEntries: 0, activeEntries: 0, warningCount: 0, staleCount: 0, unknownCount: 0, entries: [] },
+      cacheStatus: { available: false, totalEntries: 0, activeEntries: 0, expiredEntries: 0, totalHits: 0, savedPromptTokens: 0, savedCompletionTokens: 0, savedTotalTokens: 0, topModels: [], topEntries: [] },
+      disabledModels: { total: 0, counts: { retiredUpstream: 0, catalogDisabled: 0, userDeleted: 0 }, items: [] },
     };
   }
 }

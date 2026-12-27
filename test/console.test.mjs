@@ -42,9 +42,13 @@ assert.ok(html.includes('computeParetoFrontierIndices') && html.includes('fronti
 assert.ok(!html.includes('Più veloce &amp; più capace'), 'Expected arrow+label removed from scatter plot');
 assert.ok(html.includes("benchCategory = localStorage.getItem('fllm_console_bench_cat') || 'global'"), 'Expected Globale default category');
 assert.ok(html.includes("const iconFill = hasBrand ? safeThemeBrandHex(dynamicMakerBrands[m.maker]?.hex || color) : color;"), 'Expected fallback bar icon to keep maker brand color');
+assert.ok(html.includes('id="catalog-status-badge"') && html.includes('renderCatalogStatus'), 'Expected header catalog status badge');
+assert.ok(html.includes('id="disabled-models-toggle"') && html.includes('aria-expanded="false"') && html.includes('renderDisabledModels'), 'Expected collapsed-by-default Spenti / Ritirati section');
+assert.ok(html.includes('id="quota-show-all-switch"') && html.includes('toggleShowAllQuotaState') && html.includes('renderQuotaState'), 'Expected Quota Live Provider panel and switch');
+assert.ok(html.includes('id="cache-status-badge"') && html.includes('renderCacheStatus'), 'Expected Response Cache panel');
 const bareLightContrast = html.match(/(?<!dark:)text-(?:amber|emerald)-[34]00/g);
 assert.equal(bareLightContrast, null, `Unexpected bare dark-only text contrast classes: ${bareLightContrast}`);
-console.log('[OK] public/index.html inline JS, A11y, colors, TTFB, Pareto frontier & Benchmarks UI verified');
+console.log('[OK] public/index.html inline JS, A11y, colors, TTFB, Pareto frontier, Point 1 & Benchmarks UI verified');
 
 const srv = await import('file:///' + SERVER_PATH.replace(/\\/g, '/'));
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fllmapi-console-test-'));
@@ -67,7 +71,50 @@ try {
     CREATE TABLE rate_limit_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, key_id INTEGER, kind TEXT, tokens INTEGER, created_at_ms INTEGER);
     CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, ttfb_ms INTEGER, status TEXT DEFAULT 'success', error TEXT, caller TEXT, success INTEGER DEFAULT 1, created_at TEXT);
     CREATE TABLE request_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, platform TEXT NOT NULL, model_id TEXT NOT NULL, key_ordinal INTEGER NOT NULL DEFAULT 1, outcome TEXT NOT NULL, start_offset_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE provider_quota_state (
+      platform TEXT NOT NULL, key_id INTEGER NOT NULL, quota_pool_key TEXT NOT NULL, metric TEXT NOT NULL,
+      limit_value INTEGER, remaining_value INTEGER, reset_at TEXT, reset_strategy TEXT NOT NULL DEFAULT 'unknown',
+      source TEXT NOT NULL DEFAULT 'probe', confidence REAL NOT NULL DEFAULT 0, notes TEXT,
+      observed_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      PRIMARY KEY (platform, key_id, quota_pool_key, metric)
+    );
+    CREATE TABLE response_cache (
+      cache_key TEXT PRIMARY KEY, body_json TEXT NOT NULL, platform TEXT NOT NULL, model_id TEXT NOT NULL,
+      key_id INTEGER, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+      hit_count INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL, last_hit_at_ms INTEGER, expires_at_ms INTEGER NOT NULL
+    );
+    CREATE TABLE catalog_model_tombstones (
+      kind TEXT NOT NULL DEFAULT 'chat', platform TEXT NOT NULL, model_id TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'user', reason TEXT, catalog_ack INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (kind, platform, model_id)
+    );
   `);
+
+  const nowIso = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const futureResetIso = new Date(Date.now() + 6 * 60 * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+  const oldObsIso = new Date(Date.now() - 45 * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+  const liveNowMs = Date.now();
+  db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?)`).run('catalog_applied_tier', 'live');
+  db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?)`).run('catalog_applied_version', '2026.12.27.59a5031a');
+  db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?)`).run('catalog_last_sync_ms', String(liveNowMs - 60_000));
+  db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?)`).run('catalog_last_error', '');
+
+  db.prepare(`INSERT INTO models (platform, model_id, display_name, monthly_token_budget, intelligence_rank, size_label, enabled) VALUES ('openrouter', 'disabled-cat-model:free', 'Disabled Catalog Model', '', 50, 'Medium', 0)`).run();
+  db.prepare(`INSERT INTO models (platform, model_id, display_name, monthly_token_budget, intelligence_rank, size_label, enabled) VALUES ('google', 'gemini-1.5-flash-eol', 'Gemini 1.5 Flash EOL', '', 60, 'Medium', 0)`).run();
+  db.prepare(`INSERT INTO catalog_model_tombstones (kind, platform, model_id, source, reason, catalog_ack) VALUES ('chat', 'google', 'gemini-1.5-flash-eol', 'upstream_eol', 'HTTP 410: model retired by Google', 1)`).run();
+  db.prepare(`INSERT INTO catalog_model_tombstones (kind, platform, model_id, source, reason, catalog_ack) VALUES ('chat', 'groq', 'old-user-removed', 'user', NULL, 0)`).run();
+
+  db.prepare(`INSERT INTO provider_quota_state (platform, key_id, quota_pool_key, metric, limit_value, remaining_value, reset_at, reset_strategy, source, confidence, notes, observed_at, updated_at) VALUES ('groq', 1, 'groq::account', 'requests', 100, 15, ?, 'rolling', 'header', 0.95, 'x-ratelimit-remaining-requests', ?, ?)`).run(futureResetIso, nowIso, nowIso);
+  db.prepare(`INSERT INTO provider_quota_state (platform, key_id, quota_pool_key, metric, limit_value, remaining_value, reset_at, reset_strategy, source, confidence, notes, observed_at, updated_at) VALUES ('cerebras', 2, 'cerebras::shared', 'requests', 100, 40, ?, 'daily_utc', 'header', 0.9, NULL, ?, ?)`).run(futureResetIso, nowIso, nowIso);
+  db.prepare(`INSERT INTO provider_quota_state (platform, key_id, quota_pool_key, metric, limit_value, remaining_value, reset_at, reset_strategy, source, confidence, notes, observed_at, updated_at) VALUES ('sambanova', 3, 'sambanova::shared', 'requests', 200, 150, ?, 'daily_utc', 'header', 0.9, NULL, ?, ?)`).run(futureResetIso, oldObsIso, oldObsIso);
+  db.prepare(`INSERT INTO provider_quota_state (platform, key_id, quota_pool_key, metric, limit_value, remaining_value, reset_at, reset_strategy, source, confidence, notes, observed_at, updated_at) VALUES ('google', 4, 'google::project', 'requests', NULL, NULL, NULL, 'unknown', 'probe', 0, 'no header', ?, ?)`).run(nowIso, nowIso);
+  // Seed 4 recent cerebras requests in last 10m (rate = 0.4/m -> remaining 40 -> exhaustion in 100m < 2h!)
+  for (let i = 0; i < 4; i++) {
+    db.prepare(`INSERT INTO rate_limit_usage (platform, model_id, key_id, kind, tokens, created_at_ms) VALUES ('cerebras', 'qwen-3-coder', 2, 'request', 1, ?)`).run(liveNowMs - (i + 1) * 60_000);
+  }
+  db.prepare(`INSERT INTO response_cache (cache_key, body_json, platform, model_id, key_id, prompt_tokens, completion_tokens, hit_count, created_at_ms, last_hit_at_ms, expires_at_ms) VALUES ('abcdef1234567890', '{"secret":"do-not-expose"}', 'groq', 'gpt-oss-20b', 1, 1000, 250, 3, ?, ?, ?)`).run(liveNowMs - 600_000, liveNowMs - 30_000, liveNowMs + 600_000);
+  db.prepare(`INSERT INTO response_cache (cache_key, body_json, platform, model_id, key_id, prompt_tokens, completion_tokens, hit_count, created_at_ms, last_hit_at_ms, expires_at_ms) VALUES ('expired000000001', '{}', 'cerebras', 'qwen-3-coder', 2, 500, 100, 1, ?, ?, ?)`).run(liveNowMs - 900_000, liveNowMs - 700_000, liveNowMs - 60_000);
 
   db.exec(`
     INSERT INTO api_keys (platform, label, status, enabled, last_checked_at) VALUES
@@ -299,6 +346,70 @@ try {
   assert.equal(noOmniMatch.models[0].matched, false);
   console.log('[OK] Normalizer guards (GGUF/quant, omni capability) and BenchLM EXTENDED OLS fill-gaps verified');
 
+  // 3a. Verify Point 1 read-only telemetry helpers (catalogStatus, quotaState, cacheStatus, disabledModels)
+  const catSt = srv.computeCatalogStatus(db);
+  assert.equal(catSt.tier, 'live');
+  assert.equal(catSt.version, '2026.12.27.59a5031a');
+  assert.ok(catSt.lastSyncMs > 0);
+  assert.equal(catSt.lastError, null);
+
+  const qs = srv.computeQuotaState(db, liveNowMs);
+  assert.equal(qs.totalEntries, 4);
+  assert.equal(qs.activeEntries, 2);
+  assert.equal(qs.warningCount, 2);
+  assert.equal(qs.staleCount, 1);
+  assert.equal(qs.unknownCount, 1);
+  const groqQs = qs.entries.find((e) => e.platform === 'groq');
+  assert.equal(groqQs.keyLabel, 'q1');
+  assert.equal(groqQs.remainingPct, 15);
+  assert.equal(groqQs.warning, 'low_balance');
+  const cbQs = qs.entries.find((e) => e.platform === 'cerebras');
+  assert.equal(cbQs.recentRequests, 4);
+  assert.equal(cbQs.ratePerMin, 0.4);
+  assert.equal(cbQs.status, 'forecast');
+  assert.equal(cbQs.warning, 'exhausting_soon');
+  assert.ok(cbQs.estimatedExhaustionAt != null);
+  const snQs = qs.entries.find((e) => e.platform === 'sambanova');
+  assert.equal(snQs.stale, true);
+  assert.equal(snQs.unavailableReason, 'stale_observation');
+  const ggQs = qs.entries.find((e) => e.platform === 'google');
+  assert.equal(ggQs.unavailableReason, 'quota_not_reported');
+
+  const cs = srv.computeCacheStatus(db, liveNowMs);
+  assert.equal(cs.available, true);
+  assert.equal(cs.totalEntries, 2);
+  assert.equal(cs.activeEntries, 1);
+  assert.equal(cs.expiredEntries, 1);
+  assert.equal(cs.totalHits, 4);
+  assert.equal(cs.savedPromptTokens, 3500);
+  assert.equal(cs.savedCompletionTokens, 850);
+  assert.equal(cs.savedTotalTokens, 4350);
+  assert.equal(cs.topModels[0].modelId, 'gpt-oss-20b');
+  assert.equal(JSON.stringify(cs).includes('do-not-expose'), false, 'body_json must never leak in cacheStatus');
+
+  const dm = srv.computeDisabledModels(db);
+  assert.equal(dm.total, 3);
+  assert.deepEqual(dm.counts, { retiredUpstream: 1, catalogDisabled: 1, userDeleted: 1 });
+  assert.equal(dm.items[0].category, 'retiredUpstream');
+  assert.equal(dm.items[0].reason, 'HTTP 410: model retired by Google');
+  assert.equal(dm.items[0].catalogAck, true);
+  assert.equal(dm.items[1].category, 'catalogDisabled');
+  assert.equal(dm.items[1].reason, null);
+  assert.equal(dm.items[2].category, 'userDeleted');
+
+  // Legacy tombstone table without source/reason/catalog_ack columns must work cleanly
+  const legacyDb = new DatabaseSync(':memory:');
+  legacyDb.exec(`
+    CREATE TABLE models (id INTEGER PRIMARY KEY, platform TEXT, model_id TEXT, enabled INTEGER);
+    CREATE TABLE catalog_model_tombstones (kind TEXT, platform TEXT, model_id TEXT, created_at TEXT);
+    INSERT INTO catalog_model_tombstones VALUES ('chat', 'groq', 'legacy-gone', '2026-01-01 00:00:00');
+  `);
+  const legacyDm = srv.computeDisabledModels(legacyDb);
+  assert.equal(legacyDm.total, 1);
+  assert.equal(legacyDm.items[0].category, 'userDeleted');
+  legacyDb.close();
+  console.log('[OK] Point 1 read-only helpers (catalogStatus, quotaState, cacheStatus, disabledModels & legacy schema) verified');
+
   db.close();
 
   // 3b. Verify provider-wide daily_request_cap / daily_token_cap (per-key override, defaults, UTC boundary, partial cap)
@@ -432,6 +543,11 @@ try {
     const dbJson7d = await dbRes7d.json();
     assert.equal(dbJson7d.analytics.summary.avgLatencyMs, expectedOkLat);
     assert.equal(dbJson7d.analytics.summary.avgTtfbMs, expectedOkTtfb);
+    assert.equal(dbJson7d.catalogStatus.tier, 'live');
+    assert.equal(dbJson7d.quotaState.totalEntries, 4);
+    assert.equal(dbJson7d.cacheStatus.activeEntries, 1);
+    assert.equal(dbJson7d.disabledModels.total, 3);
+    assert.equal(dbJson7d.tokenUsage.models.some((m) => m.modelId === 'gemini-1.5-flash-eol' || m.modelId === 'disabled-cat-model:free'), false, 'Disabled/retired models must not leak into tokenUsage');
 
     const benchRes = await fetch(`${base}/api/benchmarks`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -440,6 +556,7 @@ try {
     const benchJson = await benchRes.json();
     assert.equal(benchJson.summary.withKey, 6);
     assert.equal(benchJson.summary.inChainCount, 5);
+    assert.equal(benchJson.models.some((m) => m.modelId === 'gemini-1.5-flash-eol' || m.modelId === 'disabled-cat-model:free'), false, 'Disabled/retired models must not leak into /api/benchmarks');
     assert.equal(benchJson.models.find((m) => m.modelId === 'gpt-oss-20b').avgLatencyMs, 420);
     assert.equal(benchJson.models.find((m) => m.modelId === 'gpt-oss-20b').avgTtfbMs, 180);
     assert.equal(benchJson.models.find((m) => m.modelId === 'gemini-2.5-flash').avgTtfbMs, 260);

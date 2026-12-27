@@ -292,52 +292,57 @@
 
     <!-- STICKY NAVBAR (FreeLLMAPI Shell) -->
     <header class="sticky top-0 z-40 border-b backdrop-blur bg-background/80">
-      <div class="mx-auto flex max-w-6xl items-center px-4 sm:px-6 h-13 md:h-auto">
-        <a href="#" onclick="switchTab('overview'); return false;" class="flex items-center gap-2 transition-opacity hover:opacity-70 shrink-0 py-3 md:py-0">
+      <div class="mx-auto flex max-w-6xl items-center gap-2 px-4 sm:px-6 h-13 lg:h-auto">
+        <a href="#" onclick="switchTab('overview'); return false;" class="flex items-center gap-2 transition-opacity hover:opacity-70 shrink-0 py-3 lg:py-0 whitespace-nowrap">
           <span class="inline-block size-2 rounded-full bg-foreground"></span>
           <span class="font-semibold tracking-tight text-sm">FreeLLMAPI</span>
           <span class="hidden sm:inline-flex items-center rounded-4xl border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">Console</span>
         </a>
 
-        <nav class="ms-10 hidden items-center gap-6 md:flex" role="tablist" aria-label="Navigazione Console">
-          <button type="button" id="nav-tab-overview" role="tab" aria-selected="true" aria-controls="tab-overview" class="nav-tab cursor-pointer" data-tab="overview" data-active="true" onclick="switchTab('overview')">Quote &amp; Analytics</button>
-          <button type="button" id="nav-tab-rules" role="tab" aria-selected="false" aria-controls="tab-rules" class="nav-tab cursor-pointer" data-tab="rules" data-active="false" onclick="switchTab('rules')">Regole Fallback</button>
-          <button type="button" id="nav-tab-telemetry" role="tab" aria-selected="false" aria-controls="tab-telemetry" class="nav-tab cursor-pointer" data-tab="telemetry" data-active="false" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
-          <button type="button" id="nav-tab-benchmarks" role="tab" aria-selected="false" aria-controls="tab-benchmarks" class="nav-tab cursor-pointer" data-tab="benchmarks" data-active="false" onclick="switchTab('benchmarks')">Benchmarks</button>
+        <nav class="ms-4 xl:ms-8 hidden items-center gap-4 xl:gap-6 lg:flex shrink-0" role="tablist" aria-label="Navigazione Console">
+          <button type="button" id="nav-tab-overview" role="tab" aria-selected="true" aria-controls="tab-overview" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="overview" data-active="true" onclick="switchTab('overview')">Quote &amp; Analytics</button>
+          <button type="button" id="nav-tab-rules" role="tab" aria-selected="false" aria-controls="tab-rules" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="rules" data-active="false" onclick="switchTab('rules')">Regole Fallback</button>
+          <button type="button" id="nav-tab-telemetry" role="tab" aria-selected="false" aria-controls="tab-telemetry" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="telemetry" data-active="false" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
+          <button type="button" id="nav-tab-benchmarks" role="tab" aria-selected="false" aria-controls="tab-benchmarks" class="nav-tab cursor-pointer whitespace-nowrap" data-tab="benchmarks" data-active="false" onclick="switchTab('benchmarks')">Benchmarks</button>
         </nav>
 
-        <div class="ms-auto flex items-center gap-2 py-2 md:py-0">
-          <div id="db-status-badge" class="inline-flex items-center gap-1.5 rounded-4xl border bg-card px-2.5 py-1 text-xs">
-            <span class="size-2 rounded-full bg-muted-foreground/40 animate-pulse" id="db-status-dot"></span>
+        <div class="ms-auto flex items-center gap-1.5 sm:gap-2 py-2 lg:py-0 shrink-0">
+          <div id="db-status-badge" class="inline-flex items-center gap-1.5 rounded-4xl border bg-card px-2.5 py-1 text-xs whitespace-nowrap shrink-0">
+            <span class="size-2 rounded-full bg-muted-foreground/40 animate-pulse shrink-0" id="db-status-dot"></span>
             <span class="font-mono text-[11px] text-muted-foreground" id="db-status-text">Connessione...</span>
           </div>
 
+          <span id="catalog-status-badge" class="hidden rounded-4xl border bg-card px-2.5 py-1 text-[11px] font-mono text-muted-foreground cursor-help whitespace-nowrap shrink-0 items-center gap-1.5" title="Stato catalogo FreeLLMAPI">
+            <span class="size-1.5 rounded-full bg-muted-foreground/50 shrink-0" id="catalog-status-dot"></span>
+            <span id="catalog-status-text">catalogo</span>
+          </span>
+
           <button type="button" id="manual-refresh-btn" onclick="manualRefresh()" title="Aggiorna ora" aria-label="Aggiorna ora"
-            class="inline-flex size-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
+            class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
             <svg id="manual-refresh-icon" aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           </button>
 
           <button type="button" onclick="toggleTheme()" title="Cambia tema" aria-label="Cambia tema"
-            class="inline-flex size-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
+            class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
             <svg id="theme-icon-sun" aria-hidden="true" class="size-4 hidden dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
             <svg id="theme-icon-moon" aria-hidden="true" class="size-4 block dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
           </button>
 
-          <span class="hidden sm:inline-flex items-center gap-1.5 rounded-4xl border bg-card px-2.5 py-1 text-[11px] font-mono text-muted-foreground">
-            <svg aria-hidden="true" class="size-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span class="hidden xl:inline-flex items-center gap-1.5 rounded-4xl border bg-card px-2.5 py-1 text-[11px] font-mono text-muted-foreground whitespace-nowrap shrink-0">
+            <svg aria-hidden="true" class="size-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
             <span id="user-display">-</span>
           </span>
 
           <button type="button" onclick="handleLogout()" title="Esci" aria-label="Esci"
-            class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-transparent dark:bg-input/30 px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer">
-            <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
+            class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-input bg-transparent dark:bg-input/30 px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer whitespace-nowrap">
+            <svg aria-hidden="true" class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
             <span class="hidden sm:inline">Esci</span>
           </button>
         </div>
       </div>
 
-      <!-- Mobile sub-nav pills -->
-      <div class="flex md:hidden items-center gap-1 px-4 pb-2.5 overflow-x-auto" role="tablist" aria-label="Navigazione Console Mobile">
+      <!-- Mobile / Tablet sub-nav pills -->
+      <div class="flex lg:hidden items-center gap-1 px-4 pb-2.5 overflow-x-auto" role="tablist" aria-label="Navigazione Console Mobile">
         <button type="button" role="tab" aria-selected="true" aria-controls="tab-overview" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer bg-foreground text-background" data-tab="overview" onclick="switchTab('overview')">Quote &amp; Analytics</button>
         <button type="button" role="tab" aria-selected="false" aria-controls="tab-rules" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="rules" onclick="switchTab('rules')">Regole Fallback</button>
         <button type="button" role="tab" aria-selected="false" aria-controls="tab-telemetry" class="mobile-tab shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer text-muted-foreground hover:bg-muted" data-tab="telemetry" onclick="switchTab('telemetry')">Cooldown &amp; Log</button>
@@ -530,6 +535,53 @@
             <div id="chart-latency-bars" class="p-4"></div>
           </section>
         </div>
+
+        <!-- COLLAPSIBLE DISABLED / RETIRED MODELS (CLOSED BY DEFAULT) -->
+        <section id="disabled-models-section" class="rounded-3xl border bg-card overflow-hidden">
+          <button type="button" id="disabled-models-toggle" aria-expanded="false" aria-controls="disabled-models-panel" onclick="toggleDisabledModels()"
+            class="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-muted/30 transition-colors cursor-pointer">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <svg aria-hidden="true" class="size-4 text-muted-foreground shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+              <span class="text-sm font-medium">Spenti / Ritirati</span>
+              <span id="disabled-models-total-badge" class="rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">0</span>
+              <span id="disabled-models-breakdown" class="text-[11px] text-muted-foreground"></span>
+            </div>
+            <div class="flex items-center gap-2 text-[11px] text-muted-foreground shrink-0">
+              <span class="hidden sm:inline">Esclusi da Quote e Benchmarks</span>
+              <svg id="disabled-models-chevron" aria-hidden="true" class="size-4 transition-transform duration-200" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+          </button>
+
+          <div id="disabled-models-panel" class="hidden border-t p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex flex-wrap gap-1 rounded-xl border p-0.5 bg-background/50" role="group" aria-label="Filtro modelli spenti o ritirati">
+                <button type="button" aria-pressed="true" class="disabled-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-dfilter="all" onclick="setDisabledFilter('all')">Tutti</button>
+                <button type="button" aria-pressed="false" class="disabled-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-dfilter="retiredUpstream" onclick="setDisabledFilter('retiredUpstream')">Ritirati upstream</button>
+                <button type="button" aria-pressed="false" class="disabled-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-dfilter="catalogDisabled" onclick="setDisabledFilter('catalogDisabled')">Spenti in catalogo</button>
+                <button type="button" aria-pressed="false" class="disabled-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-dfilter="userDeleted" onclick="setDisabledFilter('userDeleted')">Rimossi utente</button>
+              </div>
+              <input type="search" id="disabled-models-search" placeholder="Filtra modello o provider..." aria-label="Cerca tra i modelli spenti o ritirati"
+                oninput="onDisabledSearchInput(this.value)"
+                class="h-7 w-full sm:w-56 rounded-lg border bg-background px-2.5 text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+            </div>
+
+            <div class="overflow-x-auto max-h-[360px] overflow-y-auto rounded-2xl border">
+              <table class="w-full text-left text-xs tabular-nums">
+                <thead class="sticky top-0 z-10 bg-card border-b text-muted-foreground font-medium">
+                  <tr>
+                    <th class="py-2 pl-3 pr-2">Modello</th>
+                    <th class="py-2 px-2">Provider</th>
+                    <th class="py-2 px-2">Stato</th>
+                    <th class="py-2 pl-2 pr-3">Dettaglio / Motivo</th>
+                  </tr>
+                </thead>
+                <tbody id="disabled-models-tbody" class="divide-y">
+                  <tr><td colspan="4" class="py-6 text-center text-muted-foreground">Nessun modello spento o ritirato.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- ==================== TAB 2: FALLBACK RULES ==================== -->
@@ -748,6 +800,98 @@
           </section>
         </div>
 
+        <!-- Quota Live Provider (provider_quota_state) -->
+        <section class="rounded-3xl border bg-card overflow-hidden">
+          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <h2 class="flex items-center gap-2 text-sm font-medium">
+                <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>
+                Quota Live Provider
+              </h2>
+              <span id="quota-state-summary" class="rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">0 attive</span>
+            </div>
+            <label class="inline-flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer select-none">
+              <span>Mostra senza quota / scaduti</span>
+              <button type="button" id="quota-show-all-switch" role="switch" aria-checked="false" onclick="toggleShowAllQuotaState()"
+                class="relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer bg-muted border-border"
+                aria-label="Mostra osservazioni senza quota o scadute">
+                <span id="quota-show-all-thumb" class="pointer-events-none block size-4 rounded-full bg-foreground transition-transform translate-x-0.5 mt-0.5"></span>
+              </button>
+            </label>
+          </div>
+          <div class="p-4 overflow-x-auto max-h-[420px] overflow-y-auto">
+            <table class="w-full text-left text-xs tabular-nums">
+              <thead class="sticky top-0 z-10 bg-card border-b text-muted-foreground font-medium">
+                <tr>
+                  <th class="h-8 pr-2">Provider / Pool</th>
+                  <th class="h-8 px-2">Metrica</th>
+                  <th class="h-8 px-2">Residui / Limite</th>
+                  <th class="h-8 px-2">Ritmo 10m &amp; Stima</th>
+                  <th class="h-8 px-2">Osservazione &amp; Reset</th>
+                  <th class="h-8 pl-2 text-right">Sorgente</th>
+                </tr>
+              </thead>
+              <tbody id="quota-state-tbody" class="divide-y">
+                <tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessuna osservazione quota live nel database.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p id="quota-state-hidden-note" class="hidden px-4 pb-3 text-[11px] text-muted-foreground"></p>
+        </section>
+
+        <!-- Response Cache (response_cache) -->
+        <section class="rounded-3xl border bg-card overflow-hidden">
+          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
+            <h2 class="flex items-center gap-2 text-sm font-medium">
+              <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+              Cache delle Risposte
+            </h2>
+            <span id="cache-status-badge" class="rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">0 attive</span>
+          </div>
+          <div class="p-4 space-y-4">
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div class="rounded-2xl border bg-background/50 p-3">
+                <div class="text-[11px] text-muted-foreground">Voci attive</div>
+                <div id="cache-kpi-active" class="text-lg font-semibold font-mono tabular-nums mt-0.5">0</div>
+                <div id="cache-kpi-total" class="text-[10px] text-muted-foreground font-mono">0 totali</div>
+              </div>
+              <div class="rounded-2xl border bg-background/50 p-3">
+                <div class="text-[11px] text-muted-foreground">Hit totali</div>
+                <div id="cache-kpi-hits" class="text-lg font-semibold font-mono tabular-nums mt-0.5">0</div>
+                <div class="text-[10px] text-muted-foreground">Risposte riusate</div>
+              </div>
+              <div class="rounded-2xl border bg-background/50 p-3">
+                <div class="text-[11px] text-muted-foreground">Input risparmiati</div>
+                <div id="cache-kpi-prompt" class="text-lg font-semibold font-mono tabular-nums mt-0.5">0</div>
+                <div class="text-[10px] text-muted-foreground">Prompt token</div>
+              </div>
+              <div class="rounded-2xl border bg-background/50 p-3">
+                <div class="text-[11px] text-muted-foreground">Output risparmiati</div>
+                <div id="cache-kpi-completion" class="text-lg font-semibold font-mono tabular-nums mt-0.5">0</div>
+                <div class="text-[10px] text-muted-foreground">Completion token</div>
+              </div>
+            </div>
+
+            <div id="cache-top-models-wrap" class="overflow-x-auto max-h-[300px] overflow-y-auto rounded-2xl border">
+              <table class="w-full text-left text-xs tabular-nums">
+                <thead class="sticky top-0 z-10 bg-card border-b text-muted-foreground font-medium">
+                  <tr>
+                    <th class="py-2 pl-3 pr-2">Modello</th>
+                    <th class="py-2 px-2">Provider</th>
+                    <th class="py-2 px-2 text-right">Voci (attive)</th>
+                    <th class="py-2 px-2 text-right">Hit</th>
+                    <th class="py-2 px-2 text-right">Token risparmiati</th>
+                    <th class="py-2 pl-2 pr-3 text-right">Ultimo hit</th>
+                  </tr>
+                </thead>
+                <tbody id="cache-models-tbody" class="divide-y">
+                  <tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessuna voce nella cache persistente.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <!-- Keys Inventory Table -->
         <section class="rounded-3xl border bg-card overflow-hidden">
           <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
@@ -947,6 +1091,10 @@
     let selectedProviderFilter = localStorage.getItem('fllm_console_provider_filter') || '';
     let onlyInChain = localStorage.getItem('fllm_console_chain_only') === '1';
     let attemptFilterMode = localStorage.getItem('fllm_console_attempt_filter') || 'all';
+    let showAllQuotaState = localStorage.getItem('fllm_console_quota_show_all') === '1';
+    let disabledModelsExpanded = false;
+    let disabledFilterMode = 'all';
+    let disabledSearchQuery = '';
     let modelSort = (() => {
       try {
         const raw = JSON.parse(localStorage.getItem('fllm_console_model_sort') || '{}');
@@ -1041,6 +1189,7 @@
         if (lastDbPayload) {
           renderTokenUsage(lastDbPayload.tokenUsage);
           renderAnalytics(lastDbPayload.analytics);
+          renderDisabledModels(lastDbPayload.disabledModels);
         }
         requestAnimationFrame(applyLegendHeight);
       } else if (tab === 'telemetry') {
@@ -2698,6 +2847,348 @@
           `;
         }).join('');
       }
+
+      renderQuotaState(data.quotaState);
+      renderCacheStatus(data.cacheStatus);
+    }
+
+    function renderCatalogStatus(status, connected) {
+      const badge = document.getElementById('catalog-status-badge');
+      const dot = document.getElementById('catalog-status-dot');
+      const text = document.getElementById('catalog-status-text');
+      if (!badge || !dot || !text) return;
+      if (!connected || !status || (!status.tier && !status.version && !status.lastError)) {
+        badge.classList.add('hidden');
+        badge.classList.remove('sm:inline-flex');
+        return;
+      }
+      badge.classList.remove('hidden');
+      badge.classList.add('sm:inline-flex');
+
+      const tier = status.tier || 'catalogo';
+      const shortVer = status.version ? String(status.version).split('.').slice(0, 3).join('.') : '';
+      text.innerHTML = shortVer ? `${escapeHtml(tier)}<span class="hidden xl:inline"> · ${escapeHtml(shortVer)}</span>` : escapeHtml(tier);
+
+      if (status.lastError) {
+        dot.className = 'size-1.5 rounded-full bg-amber-500 shrink-0';
+        text.className = 'text-amber-700 dark:text-amber-400';
+      } else if (tier === 'live') {
+        dot.className = 'size-1.5 rounded-full bg-emerald-500 shrink-0';
+        text.className = 'text-foreground';
+      } else {
+        dot.className = 'size-1.5 rounded-full bg-muted-foreground/60 shrink-0';
+        text.className = 'text-muted-foreground';
+      }
+
+      const tipLines = [`Tier catalogo: ${tier}`];
+      if (status.version) tipLines.push(`Versione: ${status.version}`);
+      if (status.lastSyncMs) tipLines.push(`Ultimo sync: ${new Date(status.lastSyncMs).toLocaleString()}`);
+      if (status.lastError) tipLines.push(`Errore sync: ${status.lastError}`);
+      badge.title = tipLines.join('\n');
+    }
+
+    function toggleShowAllQuotaState() {
+      showAllQuotaState = !showAllQuotaState;
+      localStorage.setItem('fllm_console_quota_show_all', showAllQuotaState ? '1' : '0');
+      updateQuotaShowAllSwitchUi();
+      renderQuotaState(lastDbPayload?.quotaState);
+    }
+
+    function updateQuotaShowAllSwitchUi() {
+      const btn = document.getElementById('quota-show-all-switch');
+      const thumb = document.getElementById('quota-show-all-thumb');
+      if (!btn || !thumb) return;
+      btn.setAttribute('aria-checked', showAllQuotaState ? 'true' : 'false');
+      btn.className = 'relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer ' +
+        (showAllQuotaState ? 'bg-foreground border-foreground' : 'bg-muted border-border');
+      thumb.className = 'pointer-events-none block size-4 rounded-full transition-transform mt-0.5 ' +
+        (showAllQuotaState ? 'bg-background translate-x-4' : 'bg-foreground translate-x-0.5');
+    }
+
+    function fmtAgeMinutes(ageMin) {
+      if (ageMin == null || !Number.isFinite(ageMin)) return '—';
+      if (ageMin < 1) return '<1m fa';
+      if (ageMin < 60) return `${Math.round(ageMin)}m fa`;
+      const h = Math.floor(ageMin / 60);
+      const m = Math.round(ageMin % 60);
+      return m > 0 ? `${h}h ${m}m fa` : `${h}h fa`;
+    }
+
+    function renderQuotaState(qs) {
+      updateQuotaShowAllSwitchUi();
+      const summaryEl = document.getElementById('quota-state-summary');
+      const tbody = document.getElementById('quota-state-tbody');
+      const noteEl = document.getElementById('quota-state-hidden-note');
+      if (!tbody) return;
+
+      const entries = Array.isArray(qs?.entries) ? qs.entries : [];
+      const activeCount = Number(qs?.activeEntries ?? 0);
+      const warnCount = Number(qs?.warningCount ?? 0);
+      const unknownCount = Number(qs?.unknownCount ?? 0);
+      const staleCount = Number(qs?.staleCount ?? 0);
+
+      if (summaryEl) {
+        const parts = [`${activeCount} attiv${activeCount === 1 ? 'a' : 'e'}`];
+        if (warnCount > 0) parts.push(`${warnCount} alert`);
+        if (staleCount > 0) parts.push(`${staleCount} scadut${staleCount === 1 ? 'a' : 'e'}`);
+        summaryEl.innerText = parts.join(' · ');
+        summaryEl.className = 'rounded-4xl border px-2 py-0.5 text-[11px] font-mono tabular-nums ' +
+          (warnCount > 0 ? 'border-amber-500/40 text-amber-700 dark:text-amber-400' : 'text-muted-foreground');
+      }
+
+      const visible = showAllQuotaState
+        ? entries
+        : entries.filter((e) => e.unavailableReason !== 'quota_not_reported' && e.unavailableReason !== 'stale_observation');
+      const hiddenCount = entries.length - visible.length;
+
+      if (noteEl) {
+        noteEl.classList.toggle('hidden', hiddenCount <= 0);
+        if (hiddenCount > 0) {
+          noteEl.innerText = `${hiddenCount} osservazion${hiddenCount === 1 ? 'e' : 'i'} nascost${hiddenCount === 1 ? 'a' : 'e'} (${unknownCount} senza quota, ${staleCount} scadut${staleCount === 1 ? 'a' : 'e'}). Attiva il toggle per mostrarle.`;
+        }
+      }
+
+      if (visible.length === 0) {
+        const emptyMsg = entries.length === 0
+          ? 'Nessuna osservazione quota live registrata in provider_quota_state.'
+          : 'Tutte le osservazioni attuali sono senza quota o scadute. Attiva "Mostra senza quota / scaduti" per vederle.';
+        tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-muted-foreground">${emptyMsg}</td></tr>`;
+        return;
+      }
+
+      const numFmt = new Intl.NumberFormat('it-IT');
+      tbody.innerHTML = visible.map((e) => {
+        const color = platformColor(e.platform);
+        const keyMeta = e.keyId != null ? `#${e.keyId}${e.keyLabel ? ' · ' + e.keyLabel : ''}` : 'account';
+        const hasQuota = e.limitValue != null && e.remainingValue != null && e.limitValue > 0;
+        const pct = e.remainingPct ?? (hasQuota ? Math.round((e.remainingValue / e.limitValue) * 100) : null);
+        const barColor = e.warning || e.status === 'exhausted' ? 'bg-amber-500' : 'bg-emerald-500';
+        const fmtVal = (v) => (e.metric === 'tokens' ? formatTokens(v) : numFmt.format(v));
+
+        let quotaCell;
+        if (hasQuota) {
+          quotaCell = `
+            <div class="space-y-1 min-w-[125px]">
+              <div class="flex items-center justify-between gap-2 font-mono text-[11px]">
+                <span class="${e.warning || e.status === 'exhausted' ? 'text-amber-700 dark:text-amber-400 font-semibold' : 'text-foreground'}">${fmtVal(e.remainingValue)} / ${fmtVal(e.limitValue)}</span>
+                <span class="text-muted-foreground">${pct}%</span>
+              </div>
+              <div class="w-full h-1.5 rounded-full bg-muted overflow-hidden">
+                <div class="h-full rounded-full ${barColor}" style="width:${Math.max(0, Math.min(100, pct ?? 0))}%"></div>
+              </div>
+            </div>`;
+        } else {
+          quotaCell = '<span class="text-muted-foreground italic">Non riportata</span>';
+        }
+
+        const rateParts = [];
+        if (e.metric === 'requests') {
+          if (e.recentRequests > 0) rateParts.push(`${e.recentRequests} req · ${e.ratePerMin}/m`);
+          else rateParts.push('0 req (10m)');
+        }
+        let forecastHtml = '';
+        if (e.status === 'exhausted') {
+          forecastHtml = '<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[10px]">Esaurita</span>';
+        } else if (e.estimatedExhaustionAt) {
+          const etaCls = e.warning === 'exhausting_soon' ? 'text-amber-700 dark:text-amber-400 font-medium' : 'text-foreground';
+          forecastHtml = `<span class="${etaCls}">Esaur. ~${formatUtcToLocalTime(e.estimatedExhaustionAt)}</span>`;
+        } else if (e.status === 'resets_first') {
+          forecastHtml = '<span class="text-emerald-700 dark:text-emerald-400">Reset prima</span>';
+        } else if (e.status === 'insufficient_data') {
+          forecastHtml = `<span class="text-muted-foreground">Dati &lt; ${qs?.minForecastRequests ?? 3} req</span>`;
+        }
+        const rateCell = rateParts.length || forecastHtml
+          ? `<div class="space-y-0.5 font-mono text-[11px]">${rateParts.length ? `<div class="text-muted-foreground">${rateParts.join('')}</div>` : ''}<div>${forecastHtml || '—'}</div></div>`
+          : '<span class="text-muted-foreground">—</span>';
+
+        const statusTags = [];
+        if (e.stale || e.unavailableReason === 'stale_observation') statusTags.push('<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[9px] font-sans">scaduta</span>');
+        else if (e.unavailableReason === 'low_confidence') statusTags.push(`<span class="rounded-4xl border px-1.5 py-0.5 text-[9px] font-sans text-muted-foreground">conf ${(e.confidence * 100).toFixed(0)}%</span>`);
+        const obsTip = [e.observedAt ? `Osservata: ${e.observedAt}` : '', e.resetAt ? `Reset: ${e.resetAt}` : '', e.notes || ''].filter(Boolean).join('\n');
+        const obsCell = `
+          <div class="space-y-0.5 font-mono text-[11px]" title="${escapeHtml(obsTip)}">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="text-foreground">${fmtAgeMinutes(e.ageMin)}</span>
+              ${statusTags.join('')}
+            </div>
+            <div class="text-[10px] text-muted-foreground">${e.resetAt ? 'Reset ' + formatUtcToLocalDateTime(e.resetAt) : 'Reset N/D'}</div>
+          </div>`;
+
+        const confTip = `Confidence: ${e.confidence} · Reset strategy: ${e.resetStrategy}${e.notes ? ' · ' + e.notes : ''}`;
+        return `
+          <tr class="hover:bg-muted/40 transition-colors">
+            <td class="py-2.5 pr-2">
+              <div class="flex items-center gap-1.5 font-medium">
+                <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                <span>${escapeHtml(shortProviderName(e.platform))}</span>
+                <span class="text-[10px] font-mono text-muted-foreground">${escapeHtml(keyMeta)}</span>
+              </div>
+              <div class="text-[10px] font-mono text-muted-foreground truncate max-w-[220px]" title="${escapeHtml(e.quotaPoolKey)}">${escapeHtml(e.quotaPoolKey)}</div>
+            </td>
+            <td class="py-2.5 px-2 font-mono text-[11px] text-muted-foreground">${escapeHtml(e.metric)}</td>
+            <td class="py-2.5 px-2">${quotaCell}</td>
+            <td class="py-2.5 px-2">${rateCell}</td>
+            <td class="py-2.5 px-2">${obsCell}</td>
+            <td class="py-2.5 pl-2 text-right font-mono text-[10px] text-muted-foreground" title="${escapeHtml(confTip)}">
+              <div>${escapeHtml(e.source)}</div>
+              <div>${(e.confidence * 100).toFixed(0)}% conf</div>
+            </td>
+          </tr>`;
+      }).join('');
+    }
+
+    function renderCacheStatus(cs) {
+      const badge = document.getElementById('cache-status-badge');
+      const activeEl = document.getElementById('cache-kpi-active');
+      const totalEl = document.getElementById('cache-kpi-total');
+      const hitsEl = document.getElementById('cache-kpi-hits');
+      const promptEl = document.getElementById('cache-kpi-prompt');
+      const compEl = document.getElementById('cache-kpi-completion');
+      const tbody = document.getElementById('cache-models-tbody');
+      if (!tbody) return;
+
+      const numFmt = new Intl.NumberFormat('it-IT');
+      const active = Number(cs?.activeEntries ?? 0);
+      const total = Number(cs?.totalEntries ?? 0);
+      const hits = Number(cs?.totalHits ?? 0);
+      const savedP = Number(cs?.savedPromptTokens ?? 0);
+      const savedC = Number(cs?.savedCompletionTokens ?? 0);
+
+      if (badge) {
+        badge.innerText = cs?.available ? `${numFmt.format(active)} attive` : 'non presente';
+      }
+      if (activeEl) activeEl.innerText = numFmt.format(active);
+      if (totalEl) totalEl.innerText = `${numFmt.format(total)} totali${cs?.expiredEntries > 0 ? ` (${numFmt.format(cs.expiredEntries)} scad.)` : ''}`;
+      if (hitsEl) hitsEl.innerText = numFmt.format(hits);
+      if (promptEl) promptEl.innerText = formatTokens(savedP);
+      if (compEl) compEl.innerText = formatTokens(savedC);
+
+      const models = Array.isArray(cs?.topModels) ? cs.topModels : [];
+      if (!cs?.available) {
+        tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-muted-foreground">Tabella response_cache non presente nel database.</td></tr>';
+        return;
+      }
+      if (models.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessuna voce nella cache persistente (la cache potrebbe essere disattiva o vuota).</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = models.map((m) => {
+        const color = platformColor(m.platform);
+        const lastHitStr = m.lastHitAtMs ? new Date(m.lastHitAtMs).toLocaleString() : '—';
+        return `
+          <tr class="hover:bg-muted/40 transition-colors">
+            <td class="py-2 pl-3 pr-2 font-mono text-foreground truncate max-w-[240px]" title="${escapeHtml(m.modelId)}">${escapeHtml(m.modelId)}</td>
+            <td class="py-2 px-2">
+              <span class="inline-flex items-center gap-1.5">
+                <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                ${escapeHtml(shortProviderName(m.platform))}
+              </span>
+            </td>
+            <td class="py-2 px-2 text-right font-mono text-muted-foreground">${numFmt.format(m.entries)} <span class="text-foreground">(${numFmt.format(m.activeEntries)})</span></td>
+            <td class="py-2 px-2 text-right font-mono font-medium text-foreground">${numFmt.format(m.hits)}</td>
+            <td class="py-2 px-2 text-right font-mono text-foreground" title="Input: ${formatTokens(m.savedPromptTokens)} · Output: ${formatTokens(m.savedCompletionTokens)}">${formatTokens(m.savedTotalTokens)}</td>
+            <td class="py-2 pl-2 pr-3 text-right font-mono text-[11px] text-muted-foreground">${escapeHtml(lastHitStr)}</td>
+          </tr>`;
+      }).join('');
+    }
+
+    function toggleDisabledModels() {
+      disabledModelsExpanded = !disabledModelsExpanded;
+      const btn = document.getElementById('disabled-models-toggle');
+      const panel = document.getElementById('disabled-models-panel');
+      const chevron = document.getElementById('disabled-models-chevron');
+      if (btn) btn.setAttribute('aria-expanded', disabledModelsExpanded ? 'true' : 'false');
+      if (panel) panel.classList.toggle('hidden', !disabledModelsExpanded);
+      if (chevron) chevron.classList.toggle('rotate-180', disabledModelsExpanded);
+      if (disabledModelsExpanded && lastDbPayload?.disabledModels) {
+        renderDisabledModels(lastDbPayload.disabledModels);
+      }
+    }
+
+    function setDisabledFilter(mode) {
+      if (!['all', 'retiredUpstream', 'catalogDisabled', 'userDeleted'].includes(mode)) mode = 'all';
+      disabledFilterMode = mode;
+      document.querySelectorAll('.disabled-filter-btn').forEach((btn) => {
+        const active = btn.dataset.dfilter === mode;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = 'disabled-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer ' +
+          (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
+      });
+      renderDisabledModels(lastDbPayload?.disabledModels);
+    }
+
+    function onDisabledSearchInput(val) {
+      disabledSearchQuery = String(val || '').trim().toLowerCase();
+      renderDisabledModels(lastDbPayload?.disabledModels);
+    }
+
+    function renderDisabledModels(dm) {
+      const totalBadge = document.getElementById('disabled-models-total-badge');
+      const breakdownEl = document.getElementById('disabled-models-breakdown');
+      const tbody = document.getElementById('disabled-models-tbody');
+      if (!totalBadge || !tbody) return;
+
+      const total = Number(dm?.total ?? 0);
+      const counts = dm?.counts || {};
+      totalBadge.innerText = String(total);
+      if (breakdownEl) {
+        const parts = [];
+        if (counts.retiredUpstream > 0) parts.push(`${counts.retiredUpstream} ritirat${counts.retiredUpstream === 1 ? 'o' : 'i'}`);
+        if (counts.catalogDisabled > 0) parts.push(`${counts.catalogDisabled} spent${counts.catalogDisabled === 1 ? 'o' : 'i'}`);
+        if (counts.userDeleted > 0) parts.push(`${counts.userDeleted} rimoss${counts.userDeleted === 1 ? 'o' : 'i'}`);
+        breakdownEl.innerText = parts.join(' · ');
+      }
+
+      if (!disabledModelsExpanded) return;
+
+      let items = Array.isArray(dm?.items) ? dm.items : [];
+      if (disabledFilterMode !== 'all') {
+        items = items.filter((item) => item.category === disabledFilterMode);
+      }
+      if (disabledSearchQuery) {
+        items = items.filter((item) =>
+          item.modelId.toLowerCase().includes(disabledSearchQuery)
+          || item.displayName.toLowerCase().includes(disabledSearchQuery)
+          || item.platform.toLowerCase().includes(disabledSearchQuery)
+          || (item.reason && item.reason.toLowerCase().includes(disabledSearchQuery)));
+      }
+
+      if (items.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro selezionato.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = items.map((item) => {
+        const color = platformColor(item.platform);
+        let badgeHtml;
+        let detailText;
+        if (item.category === 'retiredUpstream') {
+          badgeHtml = '<span class="rounded-4xl bg-destructive/10 text-destructive px-2 py-0.5 text-[10px] font-medium">Ritirato upstream</span>';
+          detailText = item.reason || 'Segnalato EOL upstream (nessun dettaglio aggiuntivo).';
+        } else if (item.category === 'userDeleted') {
+          badgeHtml = '<span class="rounded-4xl border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">Rimosso utente</span>';
+          detailText = item.reason || (item.tombstonedAt ? `Tombstone creato il ${item.tombstonedAt}` : 'Rimosso manualmente');
+        } else {
+          badgeHtml = '<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-2 py-0.5 text-[10px] font-medium">Spento in catalogo</span>';
+          detailText = 'models.enabled = 0 (nessuna motivazione testuale salvata nel DB)';
+        }
+        return `
+          <tr class="hover:bg-muted/40 transition-colors">
+            <td class="py-2 pl-3 pr-2">
+              <div class="font-medium text-foreground truncate max-w-[240px]" title="${escapeHtml(item.modelId)}">${escapeHtml(item.displayName)}</div>
+              <div class="text-[10px] font-mono text-muted-foreground truncate max-w-[240px]">${escapeHtml(item.modelId)}</div>
+            </td>
+            <td class="py-2 px-2">
+              <span class="inline-flex items-center gap-1.5">
+                <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
+                ${escapeHtml(shortProviderName(item.platform))}
+              </span>
+            </td>
+            <td class="py-2 px-2 whitespace-nowrap">${badgeHtml}</td>
+            <td class="py-2 pl-2 pr-3 text-[11px] text-muted-foreground max-w-[340px]">${escapeHtml(detailText)}</td>
+          </tr>`;
+      }).join('');
     }
 
     // ── Main Poll Loop (8s DB sync + visibility pause + local ticks) ──────
@@ -2749,9 +3240,11 @@
         if (activeTab === 'overview') {
           renderTokenUsage(data.tokenUsage);
           renderAnalytics(data.analytics);
+          renderDisabledModels(data.disabledModels);
         } else if (activeTab === 'telemetry') {
           renderTelemetry(data);
         }
+        renderCatalogStatus(data.catalogStatus, data.connected);
       } catch (e) {
         if (e?.name === 'AbortError') return;
         console.error('Failed to fetch DB telemetry:', e);
