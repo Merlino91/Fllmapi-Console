@@ -782,15 +782,15 @@
                 <button type="button" aria-pressed="false" class="attempt-filter-btn rounded-lg px-2 py-0.5 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-afilter="inplace" onclick="setAttemptFilter('inplace')">In-place</button>
               </div>
             </div>
-            <div class="p-4 overflow-x-auto max-h-[460px] overflow-y-auto">
+            <div class="px-4 pb-4 overflow-x-auto max-h-[460px] overflow-y-auto">
               <table class="w-full text-left text-xs tabular-nums">
-                <thead class="sticky top-0 z-10 bg-card">
-                  <tr class="text-muted-foreground border-b font-medium">
-                    <th class="h-8 pr-2">Modello</th>
-                    <th class="h-8 px-2">Chiave</th>
-                    <th class="h-8 px-2">Esito</th>
-                    <th class="h-8 px-2">Latenza</th>
-                    <th class="h-8 pl-2 text-right">Ora</th>
+                <thead class="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_var(--border)]">
+                  <tr class="text-muted-foreground font-medium">
+                    <th class="pt-3 pb-2 pr-2">Modello</th>
+                    <th class="pt-3 pb-2 px-2">Chiave</th>
+                    <th class="pt-3 pb-2 px-2">Esito</th>
+                    <th class="pt-3 pb-2 px-2">Latenza</th>
+                    <th class="pt-3 pb-2 pl-2 text-right">Ora</th>
                   </tr>
                 </thead>
                 <tbody id="attempts-tbody" class="divide-y">
@@ -890,15 +890,15 @@
               </button>
             </label>
           </div>
-          <div class="p-4 overflow-x-auto max-h-[420px] overflow-y-auto">
+          <div class="px-4 pb-4 overflow-x-auto max-h-[420px] overflow-y-auto">
             <table class="w-full text-left text-xs tabular-nums">
-              <thead class="sticky top-0 z-10 bg-card border-b text-muted-foreground font-medium">
+              <thead class="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_var(--border)] text-muted-foreground font-medium">
                 <tr>
-                  <th class="h-8 pr-2">Provider / Pool</th>
-                  <th class="h-8 px-2">Residui / Limite</th>
-                  <th class="h-8 px-2">Ritmo 10m &amp; Stima</th>
-                  <th class="h-8 px-2">Osservazione &amp; Reset</th>
-                  <th class="h-8 pl-2 text-right">Sorgente</th>
+                  <th class="pt-3 pb-2 pr-2">Provider / Pool</th>
+                  <th class="pt-3 pb-2 px-2">Residui / Limite</th>
+                  <th class="pt-3 pb-2 px-2">Ritmo 10m &amp; Stima</th>
+                  <th class="pt-3 pb-2 px-2">Osservazione &amp; Reset</th>
+                  <th class="pt-3 pb-2 pl-2 text-right">Sorgente</th>
                 </tr>
               </thead>
               <tbody id="quota-state-tbody" class="divide-y">
@@ -918,16 +918,16 @@
             </h2>
             <span id="keys-inventory-count" class="text-[11px] font-mono text-muted-foreground tabular-nums">0 chiavi</span>
           </div>
-          <div class="p-4 overflow-x-auto max-h-[380px] overflow-y-auto">
+          <div class="px-4 pb-4 overflow-x-auto max-h-[380px] overflow-y-auto">
             <table class="w-full text-left text-xs tabular-nums">
-              <thead class="sticky top-0 z-10 bg-card">
-                <tr class="text-muted-foreground border-b font-medium">
-                  <th class="h-8 pr-2">ID</th>
-                  <th class="h-8 px-2">Provider</th>
-                  <th class="h-8 px-2">Etichetta</th>
-                  <th class="h-8 px-2">Stato</th>
-                  <th class="h-8 px-2 text-right">Ultimo Check</th>
-                  <th class="h-8 pl-2 text-right">Quota</th>
+              <thead class="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_var(--border)]">
+                <tr class="text-muted-foreground font-medium">
+                  <th class="pt-3 pb-2 pr-2">ID</th>
+                  <th class="pt-3 pb-2 px-2">Provider</th>
+                  <th class="pt-3 pb-2 px-2">Etichetta</th>
+                  <th class="pt-3 pb-2 px-2">Stato</th>
+                  <th class="pt-3 pb-2 px-2 text-right">Ultimo Check</th>
+                  <th class="pt-3 pb-2 pl-2 text-right">Quota</th>
                 </tr>
               </thead>
               <tbody id="keys-tbody" class="divide-y">
