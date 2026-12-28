@@ -465,13 +465,11 @@
               </div>
             </div>
 
-            <div id="budget-legend-wrap" class="overflow-hidden transition-[max-height] duration-300 ease-in-out rounded-2xl border">
-              <div class="overflow-x-auto">
-                <table id="quota-model-table" class="w-full text-left text-xs tabular-nums">
-                  <thead id="quota-model-thead" class="border-b bg-muted/30 text-muted-foreground font-medium"></thead>
-                  <tbody id="budget-legend-grid" class="divide-y"></tbody>
-                </table>
-              </div>
+            <div id="budget-legend-wrap" class="overflow-auto transition-[max-height] duration-300 ease-in-out rounded-2xl border">
+              <table id="quota-model-table" class="w-full text-left text-xs tabular-nums">
+                <thead id="quota-model-thead" class="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_var(--border)] text-muted-foreground font-medium"></thead>
+                <tbody id="budget-legend-grid" class="divide-y"></tbody>
+              </table>
             </div>
 
             <p id="budget-unpublished-note" class="hidden text-xs text-muted-foreground"></p>
@@ -1254,9 +1252,41 @@
       apinex: '#06b6d4', onomeo: '#f97316', iteracompute: '#f59e0b',
     };
 
+    const CUSTOM_PROVIDER_PALETTE = [
+      '#6366f1', '#14b8a6', '#06b6d4', '#8b5cf6', '#f43f5e',
+      '#f97316', '#0ea5e9', '#d946ef', '#84cc16', '#eab308',
+    ];
+    const DYNAMIC_PROVIDER_META = new Map();
+
+    function recordDynamicProviderMeta(key, meta) {
+      if (!key) return;
+      const existing = DYNAMIC_PROVIDER_META.get(key) || {};
+      const label = meta?.providerLabel || meta?.label || existing.label || '';
+      const isCustom = Boolean(meta?.isCustom ?? existing.isCustom ?? String(key).startsWith('custom:'));
+      const endpointHost = meta?.endpointHost || existing.endpointHost || '';
+      if (label || isCustom || endpointHost) {
+        DYNAMIC_PROVIDER_META.set(key, { label, isCustom, endpointHost });
+      }
+    }
+
+    function hashStringDeterministic(str) {
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return h >>> 0;
+    }
+
     function platformColor(platform, fallback = '#94a3b8') {
-      const raw = platform && PLATFORM_COLORS[platform];
-      return raw ? safeThemeBrandHex(raw) : fallback;
+      if (!platform) return fallback;
+      const raw = PLATFORM_COLORS[platform];
+      if (raw) return safeThemeBrandHex(raw);
+      if (String(platform).startsWith('custom:')) {
+        const idx = hashStringDeterministic(String(platform)) % CUSTOM_PROVIDER_PALETTE.length;
+        return safeThemeBrandHex(CUSTOM_PROVIDER_PALETTE[idx]);
+      }
+      return fallback;
     }
 
     const SHORT_PROVIDER_NAMES = {
@@ -1587,7 +1617,13 @@
 
     function shortProviderName(platform) {
       if (!platform) return 'Unknown';
-      return SHORT_PROVIDER_NAMES[platform] || (platform.charAt(0).toUpperCase() + platform.slice(1));
+      const dyn = DYNAMIC_PROVIDER_META.get(platform);
+      if (dyn?.label) return dyn.label;
+      if (SHORT_PROVIDER_NAMES[platform]) return SHORT_PROVIDER_NAMES[platform];
+      let s = String(platform);
+      if (s.startsWith('custom:group:')) s = s.slice('custom:group:'.length);
+      else if (s.startsWith('custom:ep:')) s = s.slice('custom:ep:'.length);
+      return s ? (s.charAt(0).toUpperCase() + s.slice(1)) : 'Custom';
     }
 
     function escapeHtml(val) {
@@ -1781,7 +1817,8 @@
       lastLimitsRollback = null;
       limitsDecisionModelsList = [];
       limitsPasteDrafts.clear();
-      limitsUrlDrafts.clear();
+      limitsUrlsDrafts.clear();
+      DYNAMIC_PROVIDER_META.clear();
       expandedLimitsProviders.clear();
       expandedQuotaGroups.clear();
       modelTestState.clear();
@@ -1937,6 +1974,10 @@
     // ── Token Usage & Provider Quota Rendering (570053f2 + Cooldowns) ───────
     function toggleLegend() {
       legendExpanded = !legendExpanded;
+      if (!legendExpanded) {
+        const wrap = document.getElementById('budget-legend-wrap');
+        if (wrap) wrap.scrollTop = 0;
+      }
       applyLegendHeight();
     }
 
@@ -1949,7 +1990,7 @@
       const btn = document.getElementById('legend-toggle-btn');
       if (!wrap || !table || !tbody || !btn) return;
 
-      const fullH = Math.max(table.scrollHeight, table.parentElement?.scrollHeight || 0) + 2;
+      const fullH = table.scrollHeight + 2;
       const collapsible = fullH > LEGEND_COLLAPSED_PX + 8;
       btn.classList.toggle('hidden', !collapsible);
       btn.classList.toggle('flex', collapsible);
@@ -1987,7 +2028,9 @@
     }
 
     function buildModelTooltip(m, numFmt) {
-      const lines = [`${m.displayName} (${shortProviderName(m.platform)} · ${m.activeKeys || 1} chiav${(m.activeKeys || 1) === 1 ? 'e' : 'i'})`];
+      const pKey = m.providerKey || m.platform;
+      const pLabel = m.providerLabel || shortProviderName(pKey);
+      const lines = [`${m.displayName} (${pLabel} · ${m.activeKeys || 1} chiav${(m.activeKeys || 1) === 1 ? 'e' : 'i'})`];
       if (m.rawCatalogBudgetText) {
         lines.push(`Catalogo FreeLLMAPI: ${m.rawCatalogBudgetText}`);
       }
@@ -2003,7 +2046,7 @@
     function filterAndSortModels(models, viewMode) {
       let filtered = models.slice();
       if (selectedProviderFilter) {
-        filtered = filtered.filter((m) => m.platform === selectedProviderFilter);
+        filtered = filtered.filter((m) => (m.providerKey || m.platform) === selectedProviderFilter);
       }
       if (onlyInChain) {
         filtered = filtered.filter((m) => Boolean(m.inChain));
@@ -2107,6 +2150,23 @@
       const daysInMonth = Number(cal.daysInMonth || 30);
       const remainingDaysInc = Number(cal.remainingDaysInclusive || daysInMonth);
 
+      for (const p of providers) {
+        recordDynamicProviderMeta(p.platform, p);
+      }
+      for (const m of models) {
+        recordDynamicProviderMeta(m.providerKey || m.platform, m);
+      }
+      for (const pool of pools) {
+        recordDynamicProviderMeta(pool.platform, pool);
+      }
+      if (selectedProviderFilter && !providers.some((p) => p.platform === selectedProviderFilter)) {
+        selectedProviderFilter = '';
+        lsSet('fllm_console_provider_filter', '');
+        updateProviderChipUi();
+      } else {
+        updateProviderChipUi();
+      }
+
       const filtered = filterAndSortModels(models, viewMode);
 
       if (viewMode === '30d') {
@@ -2199,13 +2259,19 @@
               ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
               : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
 
-            const tip = `${shortProviderName(p.platform)} · ${p.isSharedPool ? 'pool condiviso account' : 'somma per modello'} · clicca per filtrare`;
+            const provLabel = p.providerLabel || shortProviderName(p.platform);
+            const customPill = p.isCustom
+              ? '<span class="rounded-4xl border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[9px] font-mono text-muted-foreground shrink-0">custom</span>'
+              : '';
+            const epNote = p.endpointHost ? ` · ${p.endpointHost}` : '';
+            const tip = `${provLabel}${epNote} · ${p.isSharedPool ? 'pool condiviso account' : 'somma per modello'} · clicca per filtrare`;
             return `
               <button type="button" ${providerCardAttrs(p.platform, tip)}>
                 <span class="w-full flex items-center justify-between gap-2 min-w-0">
                   <span class="flex items-center gap-1.5 min-w-0">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-                    <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
+                    <span class="font-medium truncate">${escapeHtml(provLabel)}</span>
+                    ${customPill}
                     <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
                   </span>
                   ${refresh ? `
@@ -2243,7 +2309,9 @@
           tbodyEl.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro.</td></tr>';
         } else {
           tbodyEl.innerHTML = filtered.map((m) => {
-            const color = platformColor(m.platform);
+            const mProvKey = m.providerKey || m.platform;
+            const mProvLabel = m.providerLabel || shortProviderName(mProvKey);
+            const color = platformColor(mProvKey);
             const used = Number(m.used || 0);
             const budget = Number(m.budget || 0);
             const rem = m.monthlyRemaining != null ? Number(m.monthlyRemaining) : Math.max(0, budget - used);
@@ -2290,7 +2358,7 @@
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
                     <span class="font-medium truncate max-w-[200px]">${escapeHtml(m.displayName)}</span>
                     ${overrideDot}
-                    <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
+                    <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(mProvLabel)}</span>
                     ${aliasTag}${chainTag}
                   </div>
                 </td>
@@ -2398,13 +2466,19 @@
               ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${cdCount} cooldown</span>`
               : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`;
 
-            const tip = `${shortProviderName(p.platform)} · ultimi 7 giorni · clicca per filtrare`;
+            const provLabel = p.providerLabel || shortProviderName(p.platform);
+            const customPill = p.isCustom
+              ? '<span class="rounded-4xl border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[9px] font-mono text-muted-foreground shrink-0">custom</span>'
+              : '';
+            const epNote = p.endpointHost ? ` · ${p.endpointHost}` : '';
+            const tip = `${provLabel}${epNote} · ultimi 7 giorni · clicca per filtrare`;
             return `
               <button type="button" ${providerCardAttrs(p.platform, tip)}>
                 <span class="w-full flex items-center justify-between gap-2 min-w-0">
                   <span class="flex items-center gap-1.5 min-w-0">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-                    <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
+                    <span class="font-medium truncate">${escapeHtml(provLabel)}</span>
+                    ${customPill}
                     <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
                   </span>
                   <span class="text-[10px] font-mono text-muted-foreground shrink-0">7d</span>
@@ -2441,7 +2515,9 @@
           tbodyEl.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro.</td></tr>';
         } else {
           tbodyEl.innerHTML = filtered.map((m) => {
-            const color = platformColor(m.platform);
+            const mProvKey = m.providerKey || m.platform;
+            const mProvLabel = m.providerLabel || shortProviderName(mProvKey);
+            const color = platformColor(mProvKey);
             const wTok = Number(m.weeklyTokUsed || 0);
             const wCap = Number(m.weeklyTokenBudget || 0);
             const wReq = Number(m.weeklyReqUsed || 0);
@@ -2485,7 +2561,7 @@
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
                     <span class="font-medium truncate max-w-[200px]">${escapeHtml(m.displayName)}</span>
                     ${overrideDot}
-                    <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
+                    <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(mProvLabel)}</span>
                     ${aliasTag}${chainTag}
                   </div>
                 </td>
@@ -2627,13 +2703,19 @@
                 ? `<span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">${liveRpm} rpm/m</span>`
                 : `<span class="text-[10px] text-muted-foreground/75 shrink-0">pronto</span>`);
 
-            const tip = `${shortProviderName(p.platform)} · ${p.isSharedPool ? 'pool condiviso account' : 'quota per modello'}${refresh ? ' · ' + refresh.title : ''} · clicca per filtrare`;
+            const provLabel = p.providerLabel || shortProviderName(p.platform);
+            const customPill = p.isCustom
+              ? '<span class="rounded-4xl border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[9px] font-mono text-muted-foreground shrink-0">custom</span>'
+              : '';
+            const epNote = p.endpointHost ? ` · ${p.endpointHost}` : '';
+            const tip = `${provLabel}${epNote} · ${p.isSharedPool ? 'pool condiviso account' : 'quota per modello'}${refresh ? ' · ' + refresh.title : ''} · clicca per filtrare`;
             return `
               <button type="button" ${providerCardAttrs(p.platform, tip)}>
                 <span class="w-full flex items-center justify-between gap-2 min-w-0">
                   <span class="flex items-center gap-1.5 min-w-0">
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-                    <span class="font-medium truncate">${escapeHtml(shortProviderName(p.platform))}</span>
+                    <span class="font-medium truncate">${escapeHtml(provLabel)}</span>
+                    ${customPill}
                     <span class="text-[11px] text-muted-foreground shrink-0">(${p.modelCount})</span>
                   </span>
                   ${refresh ? `
@@ -2676,7 +2758,9 @@
           tbodyEl.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-muted-foreground">Nessun modello corrisponde al filtro selezionato.</td></tr>';
         } else {
           tbodyEl.innerHTML = filtered.map((m) => {
-            const color = platformColor(m.platform);
+            const mProvKey = m.providerKey || m.platform;
+            const mProvLabel = m.providerLabel || shortProviderName(mProvKey);
+            const color = platformColor(mProvKey);
             const refresh = formatRefreshLabel(m.resetCadence, m.resetAt, nowMs, true);
             const aliasTag = m.isAliasDuplicate
               ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title="Alias -latest: condivide la quota del fratello attivo">alias</span>'
@@ -2749,7 +2833,7 @@
                     <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
                     <span class="font-medium truncate max-w-[190px]">${escapeHtml(m.displayName)}</span>
                     ${overrideDot}
-                    <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(shortProviderName(m.platform))}</span>
+                    <span class="text-[11px] text-muted-foreground shrink-0">${escapeHtml(mProvLabel)}</span>
                     ${aliasTag}${chainTag}
                   </div>
                 </td>
@@ -2968,12 +3052,13 @@
       reqEl.innerHTML = `<div class="space-y-2.5">` + byPlatform.map((r) => {
         const pct = Math.max(2, (r.requests / maxReq) * 100);
         const color = platformColor(r.platform, 'var(--foreground)');
+        const rLabel = r.providerLabel || shortProviderName(r.platform);
         return `
           <div class="space-y-1 text-xs tabular-nums">
             <div class="flex items-center justify-between gap-2">
               <span class="inline-flex items-center gap-1.5 font-medium truncate">
                 <span class="size-2 rounded-xs shrink-0" style="background-color:${color}"></span>
-                ${escapeHtml(shortProviderName(r.platform))}
+                ${escapeHtml(rLabel)}
               </span>
               <span class="font-mono text-muted-foreground">${r.requests} req · ${r.successRate}% ok</span>
             </div>
@@ -2988,10 +3073,11 @@
       latEl.innerHTML = `<div class="space-y-2.5">` + byPlatform.map((r) => {
         const avgPct = r.avgLatencyMs > 0 ? Math.max(2, (r.avgLatencyMs / maxLat) * 100) : 0;
         const ttfbPct = r.avgTtfbMs != null && r.avgTtfbMs > 0 ? Math.max(2, (r.avgTtfbMs / maxLat) * 100) : 0;
+        const rLabel = r.providerLabel || shortProviderName(r.platform);
         return `
           <div class="space-y-1 text-xs tabular-nums">
             <div class="flex items-center justify-between gap-2">
-              <span class="font-medium truncate">${escapeHtml(shortProviderName(r.platform))}</span>
+              <span class="font-medium truncate">${escapeHtml(rLabel)}</span>
               <span class="font-mono text-muted-foreground">${formatMs(r.avgLatencyMs)}${r.avgTtfbMs != null ? ` · TTFT ${formatMs(r.avgTtfbMs)}` : ''}</span>
             </div>
             <div class="space-y-1">
@@ -3050,6 +3136,11 @@
         formatY: formatTokens,
       });
 
+      if (Array.isArray(analytics.byPlatform)) {
+        for (const r of analytics.byPlatform) {
+          recordDynamicProviderMeta(r.platform, r);
+        }
+      }
       renderPlatformCharts(analytics.byPlatform);
     }
 
@@ -3920,7 +4011,7 @@
     let limitsSearchQuery = '';
     const expandedLimitsProviders = new Set();
     const limitsPasteDrafts = new Map();
-    const limitsUrlDrafts = new Map();
+    const limitsUrlsDrafts = new Map();
     let currentLimitsReview = null;
     let lastLimitsRollback = null;
     let limitsProposalAbortController = null;
@@ -4035,31 +4126,109 @@
       renderLimitsProviders();
     }
 
-    function onLimitsUrlDraft(platform, val) {
-      limitsUrlDrafts.set(platform, val);
+    function getSavedUrlsForProvider(p) {
+      if (!p) return [];
+      if (Array.isArray(p.savedUrls) && p.savedUrls.length > 0) {
+        return p.savedUrls.map((u) => String(u || '').trim()).filter(Boolean);
+      }
+      if (p.savedUrl && String(p.savedUrl).trim()) return [String(p.savedUrl).trim()];
+      return [];
     }
 
-    function onLimitsPasteDraft(platform, val) {
-      limitsPasteDrafts.set(platform, val);
+    function getLimitsUrlsDraft(platform) {
+      if (limitsUrlsDrafts.has(platform)) {
+        const arr = limitsUrlsDrafts.get(platform);
+        return Array.isArray(arr) && arr.length > 0 ? arr : [''];
+      }
+      const p = lastLimitsPayload?.providers?.find((x) => x.platform === platform);
+      const saved = getSavedUrlsForProvider(p);
+      return saved.length > 0 ? [...saved] : [''];
     }
 
-    async function saveProviderDocUrl(platform, btn) {
-      const val = limitsUrlDrafts.has(platform)
-        ? limitsUrlDrafts.get(platform)
-        : (lastLimitsPayload?.providers?.find((p) => p.platform === platform)?.savedUrl || '');
+    function onLimitsUrlItemDraft(platform, index, val) {
+      const current = [...getLimitsUrlsDraft(platform)];
+      current[index] = String(val ?? '');
+      limitsUrlsDrafts.set(platform, current);
+      const row = document.querySelector(`[data-url-row="${CSS.escape(platform)}-${index}"]`);
+      const removeBtn = row?.querySelector('[data-url-remove]');
+      if (removeBtn) {
+        const show = current.length > 1 || String(val ?? '').trim().length > 0;
+        removeBtn.classList.toggle('hidden', !show);
+      }
+    }
+
+    function addLimitsUrlRow(platform) {
+      const current = [...getLimitsUrlsDraft(platform)];
+      if (current.length >= 5) return;
+      current.push('');
+      limitsUrlsDrafts.set(platform, current);
+      renderLimitsProviders();
+    }
+
+    function removeLimitsUrlRow(platform, index) {
+      const current = [...getLimitsUrlsDraft(platform)];
+      if (current.length <= 1) {
+        limitsUrlsDrafts.set(platform, ['']);
+      } else {
+        current.splice(index, 1);
+        limitsUrlsDrafts.set(platform, current.length > 0 ? current : ['']);
+      }
+      renderLimitsProviders();
+    }
+
+    function autoSizeLimitsPaste(el) {
+      if (!el) return;
+      el.style.minHeight = '168px';
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(420, Math.max(168, el.scrollHeight + 2))}px`;
+    }
+
+    function onLimitsPasteBlur(el) {
+      if (!el) return;
+      if (String(el.value || '').trim() === '') {
+        el.style.minHeight = '56px';
+        el.style.height = 'auto';
+      }
+    }
+
+    function onLimitsPasteDraft(platform, val, el = null) {
+      const s = String(val ?? '');
+      limitsPasteDrafts.set(platform, s);
+      if (el) autoSizeLimitsPaste(el);
+      const safeKey = CSS.escape(platform);
+      const countEl = document.querySelector(`[data-paste-count="${safeKey}"]`);
+      if (countEl) countEl.innerText = `${formatLimitsNum(s.length)} char`;
+      const clearBtn = document.querySelector(`[data-paste-clear="${safeKey}"]`);
+      if (clearBtn) clearBtn.classList.toggle('hidden', s.length === 0);
+    }
+
+    function clearLimitsPasteDraft(platform) {
+      limitsPasteDrafts.delete(platform);
+      renderLimitsProviders();
+    }
+
+    async function saveProviderDocUrls(platform, btn) {
+      const draftUrls = getLimitsUrlsDraft(platform);
+      const cleanUrls = draftUrls.map((u) => String(u || '').trim()).filter(Boolean);
       if (btn) { btn.disabled = true; btn.innerText = '…'; }
       try {
         const res = await fetch('/api/limits/sources', {
           method: 'PUT',
           headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ platform, url: String(val || '').trim() }),
+          body: JSON.stringify({ platform, urls: cleanUrls }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           showConsoleToast(data.error || 'Impossibile salvare URL', 'error');
         } else {
-          showConsoleToast(data.url ? `URL salvato per ${shortProviderName(platform)}` : `URL rimosso per ${shortProviderName(platform)}`, 'ok');
-          limitsUrlDrafts.delete(platform);
+          const savedCount = Array.isArray(data.urls) ? data.urls.length : cleanUrls.length;
+          showConsoleToast(
+            savedCount > 0
+              ? `${savedCount} URL salvat${savedCount === 1 ? 'o' : 'i'} per ${shortProviderName(platform)}`
+              : `URL rimossi per ${shortProviderName(platform)}`,
+            'ok',
+          );
+          limitsUrlsDrafts.delete(platform);
           await fetchLimits();
         }
       } catch (err) {
@@ -4095,6 +4264,9 @@
       }
 
       const allProviders = Array.isArray(lastLimitsPayload?.providers) ? lastLimitsPayload.providers : [];
+      for (const p of allProviders) {
+        recordDynamicProviderMeta(p.platform, p);
+      }
       const dropdownModels = Array.isArray(lastLimitsPayload?.modelsForDropdown) ? lastLimitsPayload.modelsForDropdown : [];
       const sum = lastLimitsPayload?.summary || {
         totalProviders: allProviders.length,
@@ -4139,7 +4311,14 @@
         if (limitsFilter === 'missing_limits' && !(p.missingLimitsCount > 0)) return false;
         if (limitsFilter === 'overrides' && !(p.overrideCount > 0)) return false;
         if (q) {
-          const nameMatch = p.platform.toLowerCase().includes(q) || shortProviderName(p.platform).toLowerCase().includes(q);
+          const hay = [
+            p.platform,
+            shortProviderName(p.platform),
+            p.providerLabel,
+            p.providerFullLabel,
+            p.endpointHost,
+          ].filter(Boolean).join(' ').toLowerCase();
+          const nameMatch = hay.includes(q);
           const modelMatch = Array.isArray(p.models) && p.models.some((m) =>
             m.modelId.toLowerCase().includes(q) || m.displayName.toLowerCase().includes(q),
           );
@@ -4165,17 +4344,27 @@
       container.innerHTML = providers.map((p) => {
         const color = platformColor(p.platform);
         const isOpen = expandedLimitsProviders.has(p.platform);
-        const draftUrl = limitsUrlDrafts.has(p.platform) ? limitsUrlDrafts.get(p.platform) : (p.savedUrl || '');
+        const displayTitle = p.providerLabel || shortProviderName(p.platform);
+        const providerTooltip = p.providerFullLabel || displayTitle;
+        const savedUrls = getSavedUrlsForProvider(p);
+        const draftUrls = getLimitsUrlsDraft(p.platform);
         const draftPaste = limitsPasteDrafts.get(p.platform) || '';
-        let keyBadge = '';
+        const hasPaste = draftPaste.trim().length > 0;
+
+        let keyBadgeText = 'senza chiave';
+        let keyBadgeCls = 'border bg-muted/40 text-muted-foreground';
         if (p.keyStatus === 'active') {
-          const lbl = p.activeKeys > 1 ? `${p.activeKeys} chiavi` : 'con chiave';
-          keyBadge = `<span class="rounded-4xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[10px] font-mono">${lbl}</span>`;
+          keyBadgeText = p.activeKeys > 1 ? `${p.activeKeys} chiavi` : 'con chiave';
+          keyBadgeCls = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400';
         } else if (p.keyStatus === 'disabled') {
-          keyBadge = '<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-2 py-0.5 text-[10px] font-mono">chiave disattivata</span>';
-        } else {
-          keyBadge = '<span class="rounded-4xl border bg-muted/40 px-2 py-0.5 text-[10px] font-mono text-muted-foreground">senza chiave</span>';
+          keyBadgeText = 'chiave disattivata';
+          keyBadgeCls = 'bg-amber-500/15 text-amber-700 dark:text-amber-400';
         }
+        const hasValidKeyUrl = typeof p.apiKeyUrl === 'string' && /^https?:\/\//i.test(p.apiKeyUrl);
+        const keyBadge = hasValidKeyUrl
+          ? `<a href="${escapeHtml(p.apiKeyUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml('Ottieni / gestisci chiave API: ' + p.apiKeyUrl)}" class="inline-flex items-center gap-1 rounded-4xl ${keyBadgeCls} px-2 py-0.5 text-[10px] font-mono hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">${escapeHtml(keyBadgeText)}<svg aria-hidden="true" class="size-2.5 shrink-0 opacity-80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" x2="21" y1="14" y2="3"/></svg></a>`
+          : `<span class="rounded-4xl ${keyBadgeCls} px-2 py-0.5 text-[10px] font-mono">${escapeHtml(keyBadgeText)}</span>`;
+
         const missBadge = p.missingLimitsCount > 0
           ? `<span class="rounded-4xl bg-amber-500/10 text-amber-700 dark:text-amber-400 px-2 py-0.5 text-[10px] font-mono">${formatLimitsNum(p.missingLimitsCount)} senza limiti</span>`
           : '';
@@ -4185,8 +4374,14 @@
         const apiBadge = p.supportsPublicApi
           ? '<span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground" title="Supporta sync deterministico da API pubblica /models (context, tools, vision)">API pubblica</span>'
           : '';
-        const urlSavedBadge = p.savedUrl
-          ? `<span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground" title="${escapeHtml(p.savedUrl)}">URL salvato</span>`
+        const urlSavedBadge = savedUrls.length > 0
+          ? `<span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground" title="${escapeHtml(savedUrls.join('\n'))}">${savedUrls.length === 1 ? '1 URL salvato' : `${formatLimitsNum(savedUrls.length)} URL salvati`}</span>`
+          : '';
+        const customBadge = p.isCustom
+          ? '<span class="rounded-4xl border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[9px] font-mono text-muted-foreground shrink-0">custom</span>'
+          : '';
+        const endpointSub = p.isCustom && p.endpointHost
+          ? `<span class="text-[11px] font-mono text-muted-foreground truncate hidden sm:inline">(${escapeHtml(p.endpointHost)})</span>`
           : '';
         const safePlatAttr = escapeHtml(JSON.stringify(p.platform));
 
@@ -4194,7 +4389,8 @@
         if (isOpen) {
           const canAnalyze = Boolean(adminStatus.connected || p.supportsPublicApi);
           const analyzeTip = canAnalyze ? 'Cerca/estrae proposte senza modificare nulla nel database' : adminDisabledReason();
-          const nameMatchesQuery = !q || p.platform.toLowerCase().includes(q) || shortProviderName(p.platform).toLowerCase().includes(q);
+          const provHay = [p.platform, shortProviderName(p.platform), p.providerLabel, p.providerFullLabel, p.endpointHost].filter(Boolean).join(' ').toLowerCase();
+          const nameMatchesQuery = !q || provHay.includes(q);
           const displayedModels = (!nameMatchesQuery && q)
             ? p.models.filter((m) => m.modelId.toLowerCase().includes(q) || m.displayName.toLowerCase().includes(q))
             : p.models;
@@ -4246,33 +4442,64 @@
             ? `<div class="text-[11px] text-muted-foreground">Mostrati ${formatLimitsNum(displayedModels.length)} di ${formatLimitsNum(p.models.length)} modelli corrispondenti a "${escapeHtml(limitsSearchQuery)}".</div>`
             : '';
 
+          const urlRowsHtml = draftUrls.map((uVal, idx) => {
+            const showRemove = draftUrls.length > 1 || String(uVal || '').trim().length > 0;
+            return `
+              <div class="flex items-center gap-1.5" data-url-row="${escapeHtml(p.platform)}-${idx}">
+                <input type="url" value="${escapeHtml(uVal)}" placeholder="https://docs.provider.com/rate-limits.md"
+                  aria-label="URL documentazione #${idx + 1} per ${escapeHtml(displayTitle)}"
+                  oninput="onLimitsUrlItemDraft(${safePlatAttr}, ${idx}, this.value)"
+                  class="h-8 flex-1 rounded-lg border bg-background px-2.5 text-xs font-mono placeholder:text-muted-foreground/80 focus:outline-none focus:ring-1 focus:ring-ring" />
+                <button type="button" data-url-remove aria-label="Rimuovi URL"
+                  onclick="removeLimitsUrlRow(${safePlatAttr}, ${idx})"
+                  class="${showRemove ? 'inline-flex' : 'hidden'} h-8 w-8 shrink-0 items-center justify-center rounded-lg border bg-card text-sm text-muted-foreground hover:text-destructive hover:border-destructive/40 transition-colors cursor-pointer">×</button>
+              </div>`;
+          }).join('');
+          const atMaxUrls = draftUrls.length >= 5;
+
           bodyHtml = `
             <div class="border-t bg-muted/10 p-4 space-y-4">
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 <div class="space-y-1.5">
-                  <label class="text-[11px] font-medium text-muted-foreground block">URL documentazione prioritaria (opzionale, salvato in provider-sources.json)</label>
-                  <div class="flex items-center gap-2">
-                    <input type="url" value="${escapeHtml(draftUrl)}" placeholder="https://docs.provider.com/rate-limits.md"
-                      aria-label="URL documentazione per ${escapeHtml(shortProviderName(p.platform))}"
-                      oninput="onLimitsUrlDraft(${safePlatAttr}, this.value)"
-                      class="h-8 flex-1 rounded-lg border bg-background px-2.5 text-xs font-mono placeholder:text-muted-foreground/80 focus:outline-none focus:ring-1 focus:ring-ring" />
-                    <button type="button" onclick="saveProviderDocUrl(${safePlatAttr}, this)"
-                      class="inline-flex h-8 shrink-0 items-center rounded-lg border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-medium text-muted-foreground">URL documentazione prioritaria (fino a 5, salvati in provider-sources.json)</span>
+                    <span class="text-[10px] font-mono text-muted-foreground">${draftUrls.length}/5</span>
+                  </div>
+                  <div class="space-y-1.5">${urlRowsHtml}</div>
+                  <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button type="button" ${atMaxUrls ? 'disabled' : ''} onclick="addLimitsUrlRow(${safePlatAttr})"
+                      class="inline-flex h-7 items-center rounded-lg border bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">
+                      + Aggiungi URL
+                    </button>
+                    ${atMaxUrls ? '<span class="text-[10px] font-mono text-muted-foreground">max 5</span>' : ''}
+                    <button type="button" onclick="saveProviderDocUrls(${safePlatAttr}, this)"
+                      class="inline-flex h-7 shrink-0 items-center rounded-lg border bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-muted transition-colors cursor-pointer ml-auto">
                       Salva URL
                     </button>
                   </div>
                 </div>
                 <div class="space-y-1.5">
-                  <label class="text-[11px] font-medium text-muted-foreground block">Testo incollato manualmente (priorità massima, solo in memoria)</label>
-                  <textarea rows="2" placeholder="Incolla qui il testo o la tabella copiata dalla pagina limiti o dalla dashboard di questo provider..."
-                    aria-label="Testo limiti incollato per ${escapeHtml(shortProviderName(p.platform))}"
-                    oninput="onLimitsPasteDraft(${safePlatAttr}, this.value)"
-                    class="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs font-mono placeholder:text-muted-foreground/80 focus:outline-none focus:ring-1 focus:ring-ring">${escapeHtml(draftPaste)}</textarea>
+                  <div class="flex items-center justify-between gap-2">
+                    <label class="text-[11px] font-medium text-muted-foreground">Testo incollato manualmente (priorità massima, solo in memoria)</label>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span class="text-[10px] font-mono text-muted-foreground tabular-nums" data-paste-count="${escapeHtml(p.platform)}">${formatLimitsNum(draftPaste.length)} char</span>
+                      <button type="button" data-paste-clear="${escapeHtml(p.platform)}" onclick="clearLimitsPasteDraft(${safePlatAttr})"
+                        class="${draftPaste.length > 0 ? 'inline-flex' : 'hidden'} text-[10px] font-medium text-muted-foreground hover:text-destructive transition-colors cursor-pointer">
+                        Svuota
+                      </button>
+                    </div>
+                  </div>
+                  <textarea rows="${hasPaste ? 7 : 2}" placeholder="Incolla qui il testo o la tabella copiata dalla pagina limiti o dalla dashboard di questo provider..."
+                    aria-label="Testo limiti incollato per ${escapeHtml(displayTitle)}"
+                    onfocus="autoSizeLimitsPaste(this)"
+                    onblur="onLimitsPasteBlur(this)"
+                    oninput="onLimitsPasteDraft(${safePlatAttr}, this.value, this)"
+                    class="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs font-mono placeholder:text-muted-foreground/80 focus:outline-none focus:ring-1 focus:ring-ring transition-[min-height] duration-150 ${hasPaste ? 'min-h-[168px] max-h-[420px]' : 'min-h-[56px] max-h-[420px]'}">${escapeHtml(draftPaste)}</textarea>
                 </div>
               </div>
 
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-[11px] text-muted-foreground">Priorità fonti: Testo incollato → URL salvato → API pubblica → Web Search MCP</span>
+                <span class="text-[11px] text-muted-foreground">Priorità fonti: Testo incollato → URL salvati → API pubblica → Web Search MCP</span>
                 <button type="button" ${canAnalyze ? '' : 'disabled'} onclick="runLimitsProposal(${safePlatAttr}, this)" title="${escapeHtml(analyzeTip)}"
                   class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
                   Analizza provider
@@ -4302,16 +4529,19 @@
 
         return `
           <div class="limits-provider-row">
-            <button type="button" aria-expanded="${isOpen ? 'true' : 'false'}" onclick="toggleLimitsProvider(${safePlatAttr})"
-              class="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-muted/30 transition-colors cursor-pointer">
-              <div class="flex flex-wrap items-center gap-2 min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 hover:bg-muted/30 transition-colors">
+              <button type="button" aria-expanded="${isOpen ? 'true' : 'false'}" onclick="toggleLimitsProvider(${safePlatAttr})"
+                class="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md">
+                <svg aria-hidden="true" class="size-4 shrink-0 text-muted-foreground transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
                 <span class="size-2.5 rounded-xs shrink-0" style="background-color:${color}"></span>
-                <span class="text-sm font-medium">${escapeHtml(shortProviderName(p.platform))}</span>
-                <span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">${formatLimitsNum(p.modelCount)} modell${p.modelCount === 1 ? 'o' : 'i'}</span>
+                <span class="text-sm font-medium text-foreground truncate cursor-help" title="${escapeHtml(providerTooltip)}">${escapeHtml(displayTitle)}</span>
+                ${customBadge}${endpointSub}
+              </button>
+              <div class="flex flex-wrap items-center gap-1.5 shrink-0">
                 ${keyBadge}${missBadge}${ovBadge}${apiBadge}${urlSavedBadge}
+                <span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">${formatLimitsNum(p.modelCount)} modell${p.modelCount === 1 ? 'o' : 'i'}</span>
               </div>
-              <svg aria-hidden="true" class="size-4 shrink-0 text-muted-foreground transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-            </button>
+            </div>
             ${bodyHtml}
           </div>`;
       }).join('');
@@ -4325,7 +4555,7 @@
       limitsProposalAbortController = ctrl;
       const mySeq = ++limitsProposalSeq;
 
-      const customUrl = limitsUrlDrafts.has(platform) ? limitsUrlDrafts.get(platform).trim() : '';
+      const cleanUrls = getLimitsUrlsDraft(platform).map((u) => String(u || '').trim()).filter(Boolean);
       const pastedText = (limitsPasteDrafts.get(platform) || '').trim();
       const prevTxt = btn ? btn.innerText : 'Analizza provider';
       if (btn) { btn.disabled = true; btn.innerText = 'Analisi in corso…'; }
@@ -4339,7 +4569,7 @@
             useDecision: limitsUseDecision,
             decisionModel: limitsDecisionModel,
             pastedText,
-            customUrl,
+            customUrls: cleanUrls,
           }),
           signal: ctrl.signal,
         });
@@ -4462,10 +4692,20 @@
       if (srcEl) srcEl.innerText = `fonte: ${currentLimitsReview.sourceUsed || 'n/d'}`;
       if (metaEl) {
         const parts = [];
-        if (currentLimitsReview.modelUsed) parts.push(`Estrattore: ${currentLimitsReview.modelUsed}`);
-        if (currentLimitsReview.decisionUsed) parts.push('Verifica Decision attiva');
-        if (currentLimitsReview.sourceUrl) parts.push(`URL: ${currentLimitsReview.sourceUrl}`);
-        metaEl.innerText = parts.join(' · ') || 'Modifica liberamente i valori proposti prima di applicare.';
+        if (currentLimitsReview.modelUsed) parts.push(`<span>Estrattore: ${escapeHtml(currentLimitsReview.modelUsed)}</span>`);
+        if (currentLimitsReview.decisionUsed) parts.push('<span>Verifica Decision attiva</span>');
+        const srcUrls = Array.isArray(currentLimitsReview.sourceUrls) && currentLimitsReview.sourceUrls.length > 0
+          ? currentLimitsReview.sourceUrls
+          : (currentLimitsReview.sourceUrl ? [currentLimitsReview.sourceUrl] : []);
+        const validUrls = srcUrls.filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()));
+        if (validUrls.length > 0) {
+          const linksHtml = validUrls.map((u) => {
+            const trimmed = u.trim();
+            return `<a href="${escapeHtml(trimmed)}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-foreground break-all">${escapeHtml(trimmed)}</a>`;
+          }).join(' · ');
+          parts.push(`<span>${validUrls.length === 1 ? 'URL' : 'URL'}: ${linksHtml}</span>`);
+        }
+        metaEl.innerHTML = parts.length > 0 ? parts.join(' · ') : 'Modifica liberamente i valori proposti prima di applicare.';
       }
       if (warnEl) {
         const ws = Array.isArray(currentLimitsReview.warnings) ? currentLimitsReview.warnings.filter(Boolean) : [];

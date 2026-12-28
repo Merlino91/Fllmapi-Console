@@ -583,6 +583,371 @@ function parseOverrideDetails(raw) {
   }
 }
 
+const MAX_PROVIDER_DOC_URLS = 5;
+
+function normalizeSavedUrls(entry) {
+  if (!entry || typeof entry !== 'object') return [];
+  const rawList = Array.isArray(entry.urls)
+    ? entry.urls
+    : (typeof entry.url === 'string' && entry.url.trim() ? [entry.url] : []);
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const u = String(item || '').trim();
+    if (!u || seen.has(u)) continue;
+    seen.add(u);
+    out.push(u);
+    if (out.length >= MAX_PROVIDER_DOC_URLS) break;
+  }
+  return out;
+}
+
+// Mirror of C:\Antigravity\freellmapi-main\client\src\components\keys\shared.tsx (PLATFORMS lines 48–170)
+const PROVIDER_DIRECTORY = {
+  aclide: { fullLabel: 'ACLIDE (shared monthly credits)', url: 'https://aclide.com/en/dashboard/api-keys', keyless: false },
+  speka: { fullLabel: 'Speka (paid credits)', url: 'https://speka.me/dashboard/keys', keyless: false },
+  kenari: { fullLabel: 'Kenari (shared daily free chat and images)', url: 'https://kenari.id', keyless: false },
+  kiosapi: { fullLabel: 'KiosAPI (shared daily free chat)', url: 'https://kiosapi.id/dashboard/keys', keyless: false },
+  beatapi: { fullLabel: 'BeatAPI (JEV decisions; temporary free offer)', url: 'https://beatapi.io', keyless: false },
+  halx: { fullLabel: 'HAL-X (keyless decisions)', url: 'https://hal-x.ai', keyless: true },
+  aisense: { fullLabel: 'AI SENSE (keyless decisions)', url: 'https://www.aisense.no/free-public-api-decide-api-endpoint', keyless: true },
+  classifierdev: { fullLabel: 'classifier.dev (keyless decisions)', url: 'https://classifier.dev/developers', keyless: true },
+  tanod: { fullLabel: 'Tanod (keyless, shared daily calls)', url: 'https://tanod.dev/pricing/', keyless: true },
+  nutrient: { fullLabel: 'Nutrient (use Free with paid overages off)', url: 'https://dashboard.nutrient.io', keyless: false },
+  apinex: { fullLabel: 'APINex (shared daily free chat and decisions)', url: 'https://apinex.bond/keys', keyless: false },
+  onomeo: { fullLabel: 'onomeo (30 free calls / 5 hours, shared)', url: 'https://onomeo.com/dashboard', keyless: false },
+  iteracompute: { fullLabel: 'IteraCompute (free offer ended)', url: 'https://iteracompute.com/free/', keyless: false },
+  typhoon: { fullLabel: 'Typhoon (free research API)', url: 'https://playground.opentyphoon.ai', keyless: false },
+  plugsky: { fullLabel: 'Plugsky (free chat aliases)', url: 'https://plugsky.com/dashboard', keyless: false },
+  inferbase: { fullLabel: 'Inferbase (shared monthly and daily allowance)', url: 'https://inferbase.ai', keyless: false },
+  simplellm: { fullLabel: 'SimpleLLM (shared hourly and daily free quota)', url: 'https://app.simplellm.eu', keyless: false },
+  llmtr: { fullLabel: 'LLMTR (daily free-model quotas)', url: 'https://llmtr.com', keyless: false },
+  gizmo: { fullLabel: 'Gizmo (monthly free-model requests)', url: 'https://gizmoplatforms.com/developers', keyless: false },
+  blockrun: { fullLabel: 'BlockRun (zero-priced models)', url: 'https://user.blockrun.ai/dashboard/keys', keyless: false },
+  moondream: { fullLabel: 'Moondream ($5 shared monthly credits)', url: 'https://moondream.ai/c/cloud/api-keys', keyless: false },
+  jamai: { fullLabel: 'JamAI Base (monthly ELLM allowance)', url: 'https://cloud.jamaibase.com', keyless: false },
+  nabh: { fullLabel: 'nabh.cloud (50 shared monthly credits)', url: 'https://app.nabh.cloud', keyless: false },
+  zro: { fullLabel: 'Zro / MoonMath.ai (shared daily free usage)', url: 'https://zro.moonmath.ai/api-keys', keyless: false },
+  novai: { fullLabel: 'NovAI (daily free chat + video quota)', url: 'https://aiapi-pro.com', keyless: false },
+  apify: { fullLabel: 'Apify (Free plan · shared monthly credit for video, images and embeddings)', url: 'https://console.apify.com/settings/integrations', keyless: false },
+  varosity: { fullLabel: 'Varosity (one-time $1.50 starter credit)', url: 'https://varosity.ai/app/keys/api-keys', keyless: false },
+  cloudinary: { fullLabel: 'Cloudinary (image generation)', url: 'https://console.cloudinary.com/', keyless: false },
+  nyckel: { fullLabel: 'Nyckel (sentiment only)', url: 'https://www.nyckel.com/console/', keyless: false },
+  apiverve: { fullLabel: 'APIVerve (embeddings and sentiment)', url: 'https://dashboard.apiverve.com/', keyless: false },
+  speechflow: { fullLabel: 'SpeechFlow (file transcription)', url: 'https://speechflow.io', keyless: false },
+  sttai: { fullLabel: 'STT.ai (file transcription, optional key)', url: 'https://stt.ai/account/#tab-api', keyless: true },
+  '60db': { fullLabel: '60db (Free plan · shared monthly chat, speech and decision credits)', url: 'https://60db.ai', keyless: false },
+  meldport: { fullLabel: 'Meldport (monthly free tokens)', url: 'https://console.meldport.com', keyless: false },
+  numes: { fullLabel: 'Numes (free routes only)', url: 'https://numes.ai', keyless: false },
+  pinecone: { fullLabel: 'Pinecone (embeddings and reranking)', url: 'https://app.pinecone.io/organizations/-/keys', keyless: false },
+  mixlayer: { fullLabel: 'Mixlayer (free model only)', url: 'https://console.mixlayer.com', keyless: false },
+  gonkabroker: { fullLabel: 'Gonka Broker (1M shared tokens/month)', url: 'https://gonkabroker.com', keyless: false },
+  nagaai: { fullLabel: 'NagaAI (free models only, 100 requests/day)', url: 'https://naga.ac/dashboard/api-keys', keyless: false },
+  rime: { fullLabel: 'Rime (shared monthly TTS / transcription credits)', url: 'https://app.rime.ai', keyless: false },
+  typecast: { fullLabel: 'Typecast (15K credits/month; non-commercial, attribution required)', url: 'https://studio.typecast.ai/developers/api', keyless: false },
+  cartesia: { fullLabel: 'Cartesia (20K shared credits/month; non-commercial Free plan)', url: 'https://play.cartesia.ai/keys', keyless: false },
+  silvr: { fullLabel: 'SilvR AI ($3.50 shared daily allowance)', url: 'https://dashboard.silvrai.net', keyless: false },
+  replicavox: { fullLabel: 'Replicavox (personal TTS only; local, explicit model)', url: 'https://www.replicavox.com/', keyless: false },
+  freetts: { fullLabel: 'FreeTTS (personal use only; watermarked TTS)', url: 'https://freetts.org/dashboard?section=api-keys', keyless: false },
+  voidai: { fullLabel: 'VoidAI (daily credits; verified Discord required)', url: 'https://voidai.app/dashboard/settings', keyless: false },
+  meganova: { fullLabel: 'MegaNova (interactive only; turn off paid overages)', url: 'https://console.meganova.ai', keyless: false },
+  kado: { fullLabel: 'Kado (opt-in interactive chat; responses may include sponsors; use one client profile per user)', url: 'https://kado.so/dashboard/keys', keyless: false },
+  munito: { fullLabel: 'Munito AI (daily free chat; use an unfunded, phone-verified account)', url: 'https://console.munito.ai/keys', keyless: false },
+  freeinference: { fullLabel: 'FreeInference (research; requests logged)', url: 'https://freeinference.org', keyless: false },
+  freemodel: { fullLabel: 'FreeModel (monthly allowance; Telegram verification)', url: 'https://freemodel.in/dashboard', keyless: false },
+  google: { fullLabel: 'Google AI Studio', url: 'https://aistudio.google.com/apikey', keyless: false },
+  groq: { fullLabel: 'Groq', url: 'https://console.groq.com/keys', keyless: false },
+  cerebras: { fullLabel: 'Cerebras', url: 'https://cloud.cerebras.ai', keyless: false },
+  sail: { fullLabel: 'Sail Research ($5 monthly with payment method)', url: 'https://app.sailresearch.com', keyless: false },
+  electronhub: { fullLabel: 'ElectronHub (shared weekly credits)', url: 'https://app.electronhub.ai', keyless: false },
+  experiential: { fullLabel: 'Experiential Labs (shared monthly credits)', url: 'https://platform.experientiallabs.ai', keyless: false },
+  router9: { fullLabel: 'Router9 (shared monthly credits)', url: 'https://www.router9.com', keyless: false },
+  septor: { fullLabel: 'Septor Labs (daily free-model quota)', url: 'https://septorlabs.com/dashboard', keyless: false },
+  clod: { fullLabel: 'CLōD (shared daily free requests)', url: 'https://app.clod.io', keyless: false },
+  speechify: { fullLabel: 'Speechify (monthly free TTS characters)', url: 'https://platform.speechify.ai', keyless: false },
+  freeai: { fullLabel: 'Free.ai (speech, transcription and embeddings)', url: 'https://free.ai/account/#api-keys', keyless: false },
+  roboflow: { fullLabel: 'Roboflow (CLIP embeddings; shared monthly credits)', url: 'https://app.roboflow.com', keyless: false },
+  blaze: { fullLabel: 'BlazeAPI (daily free tokens; Discord verification)', url: 'https://blazeapi.org/dashboard', keyless: false },
+  lucidity: { fullLabel: 'Lucidity Composite (daily free-model requests)', url: 'https://composite.lucidity.sh', keyless: false },
+  airforce: { fullLabel: 'Api.Airforce (daily free requests; 1 per minute)', url: 'https://api.airforce', keyless: false },
+  dreamprompting: { fullLabel: 'DreamPrompting (rolling 24h free tokens and requests)', url: 'https://dreamprompting.com', keyless: false },
+  waterfall: { fullLabel: 'Waterfall (community free models)', url: 'https://getwaterfall.org', keyless: false },
+  bai: { fullLabel: 'B.AI (promotional free model)', url: 'https://b.ai', keyless: false },
+  radeon: { fullLabel: 'AMD Radeon Cloud (free shared models)', url: 'https://developer.amd.com.cn/radeon/tokenfactory', keyless: false },
+  nvidia: { fullLabel: 'NVIDIA NIM', url: 'https://build.nvidia.com/settings/api-keys', keyless: false },
+  mistral: { fullLabel: 'Mistral', url: 'https://console.mistral.ai/api-keys/', keyless: false },
+  openrouter: { fullLabel: 'OpenRouter', url: 'https://openrouter.ai/keys', keyless: false },
+  cohere: { fullLabel: 'Cohere', url: 'https://dashboard.cohere.com/api-keys', keyless: false },
+  cloudflare: { fullLabel: 'Cloudflare Workers AI', url: 'https://dash.cloudflare.com', keyless: false },
+  zhipu: { fullLabel: 'Zhipu AI (Z.ai)', url: 'https://z.ai/manage-apikey/apikey-list', keyless: false },
+  ollama: { fullLabel: 'Ollama Cloud', url: 'https://ollama.com/settings/keys', keyless: false },
+  kilo: { fullLabel: 'Kilo Gateway (no key needed)', url: 'https://app.kilo.ai', keyless: true },
+  pollinations: { fullLabel: 'Pollinations', url: 'https://enter.pollinations.ai', keyless: false },
+  ovh: { fullLabel: 'OVH AI Endpoints (no key needed)', url: 'https://endpoints.ai.cloud.ovh.net', keyless: true },
+  llm7: { fullLabel: 'LLM7 (anon ok)', url: 'https://llm7.io', keyless: false },
+  huggingface: { fullLabel: 'HuggingFace Router', url: 'https://huggingface.co/settings/tokens', keyless: false },
+  hfspaces: { fullLabel: 'Hugging Face Spaces (image and video · shared daily GPU time)', url: 'https://huggingface.co/settings/tokens', keyless: true },
+  opencode: { fullLabel: 'OpenCode Zen (paid models only)', url: 'https://opencode.ai/auth', keyless: false },
+  agnes: { fullLabel: 'Agnes AI (free key)', url: 'https://platform.agnes-ai.com', keyless: false },
+  reka: { fullLabel: 'Reka (prepaid credits)', url: 'https://platform.reka.ai', keyless: false },
+  siliconflow: { fullLabel: 'SiliconFlow (image + TTS)', url: 'https://siliconflow.com', keyless: false },
+  routeway: { fullLabel: 'Routeway (free key)', url: 'https://routeway.ai', keyless: false },
+  bazaarlink: { fullLabel: 'BazaarLink (free key)', url: 'https://bazaarlink.ai', keyless: false },
+  ainative: { fullLabel: 'AINative Studio (paid credits)', url: 'https://ainative.studio', keyless: false },
+  aion: { fullLabel: 'Aion Labs (free key)', url: 'https://www.aionlabs.ai', keyless: false },
+  requesty: { fullLabel: 'Requesty (free key)', url: 'https://www.requesty.ai', keyless: false },
+  navy: { fullLabel: 'NavyAI (free key)', url: 'https://api.navy', keyless: false },
+  nara: { fullLabel: 'NaraRouter (free key)', url: 'https://router.bynara.id', keyless: false },
+  sealion: { fullLabel: 'SEA-LION (free key)', url: 'https://sea-lion.ai', keyless: false },
+  orcarouter: { fullLabel: 'OrcaRouter (free key)', url: 'https://www.orcarouter.ai', keyless: false },
+  unorouter: { fullLabel: 'UnoRouter (free key)', url: 'https://unorouter.com', keyless: false },
+  xkiro: { fullLabel: 'xKiro (free key)', url: 'https://xkiro.com', keyless: false },
+  anyapi: { fullLabel: 'AnyAPI (free key)', url: 'https://anyapi.ai', keyless: false },
+  powertokens: { fullLabel: 'PowerTokens (free: glm-4.7-flash)', url: 'https://www.powertokens.ai', keyless: false },
+  puter: { fullLabel: 'Puter (use a dedicated free account token)', url: 'https://puter.com/dashboard', keyless: false },
+  cheapllm: { fullLabel: 'cheapllm.shop (free key)', url: 'https://cheapllm.shop/signup', keyless: false },
+  llmkiwi: { fullLabel: 'LLM.kiwi (free: auto router)', url: 'https://llm.kiwi/dashboard', keyless: false },
+  tokenreply: { fullLabel: 'TokenReply (free models)', url: 'https://www.tokenreply.com/console/token', keyless: false },
+  modelscope: { fullLabel: 'ModelScope (free key, needs Aliyun cn binding)', url: 'https://modelscope.cn/my/myaccesstoken', keyless: false },
+  aihorde: { fullLabel: 'AI Horde (no key needed, slow)', url: 'https://aihorde.net/register', keyless: true },
+  qianfan: { fullLabel: 'Baidu Qianfan (paid, needs cn real-name)', url: 'https://console.bce.baidu.com/qianfan/overview', keyless: false },
+  volcengine: { fullLabel: 'Volcengine Ark (free daily, needs cn real-name)', url: 'https://console.volcengine.com/ark', keyless: false },
+};
+
+function getProviderDirectoryEntry(platform) {
+  const key = String(platform || '').trim().toLowerCase();
+  const entry = PROVIDER_DIRECTORY[key];
+  if (!entry) {
+    return {
+      fullLabel: String(platform || ''),
+      shortName: String(platform || ''),
+      hint: '',
+      url: '',
+      keyless: false,
+    };
+  }
+  const fullLabel = entry.fullLabel || String(platform || '');
+  const m = fullLabel.match(/^([^(]+?)\s*\(([^)]+)\)\s*$/);
+  const shortName = m ? m[1].trim() : fullLabel.trim();
+  const hint = m ? m[2].trim() : '';
+  return {
+    fullLabel,
+    shortName,
+    hint,
+    url: entry.url || '',
+    keyless: Boolean(entry.keyless),
+  };
+}
+
+function slugifyGroupPart(s) {
+  const raw = String(s || '');
+  const slug = raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/g, '');
+  if (slug) return slug;
+  return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12);
+}
+
+function hostOfUrl(u) {
+  const raw = String(u || '').trim();
+  if (!raw) return '';
+  try {
+    return new URL(raw).hostname || '';
+  } catch {
+    return '';
+  }
+}
+
+function originOfUrl(u) {
+  const raw = String(u || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+function buildCustomGroupResolver(db) {
+  const byKeyId = new Map();
+  const byEndpointScope = new Map();
+  const byModelDbId = new Map();
+  const customModelToProviderKey = new Map();
+  const groupMeta = new Map();
+
+  const makeCustomInfo = (providerKey, providerLabel, endpointHost, endpointUrl) => ({
+    providerKey,
+    rawPlatform: 'custom',
+    isCustom: true,
+    providerLabel,
+    endpointHost: endpointHost || '',
+    endpointUrl: endpointUrl || '',
+  });
+
+  const deriveGroupForKey = (baseUrl, groupLabel, label) => {
+    const endpointScope = normalizeBaseUrl(baseUrl || '');
+    const grp = String(groupLabel || '').trim();
+    const keyLbl = String(label || '').trim();
+    const host = endpointScope ? hostOfUrl(endpointScope) : '';
+    const origin = endpointScope ? originOfUrl(endpointScope) : '';
+    let providerKey;
+    let providerLabel;
+    if (grp) {
+      providerKey = `custom:group:${slugifyGroupPart(grp)}`;
+      providerLabel = grp;
+    } else if (endpointScope) {
+      providerKey = `custom:ep:${slugifyGroupPart(endpointScope.replace(/^https?:\/\//i, ''))}`;
+      providerLabel = (keyLbl && keyLbl.toLowerCase() !== 'custom') ? keyLbl : (host || endpointScope);
+    } else {
+      providerKey = 'custom';
+      providerLabel = 'Custom';
+    }
+    let meta = groupMeta.get(providerKey);
+    if (!meta) {
+      meta = makeCustomInfo(providerKey, providerLabel, host, origin);
+      groupMeta.set(providerKey, meta);
+    } else {
+      if (!meta.endpointHost && host) meta.endpointHost = host;
+      if (!meta.endpointUrl && origin) meta.endpointUrl = origin;
+    }
+    return { endpointScope, info: meta };
+  };
+
+  if (db) {
+    try {
+      const keyCols = getTableColumns(db, 'api_keys');
+      if (keyCols.has('platform')) {
+        const selId = keyCols.has('id') ? 'id' : 'NULL AS id';
+        const selLabel = keyCols.has('label') ? "COALESCE(label, '') AS label" : "'' AS label";
+        const selBaseUrl = keyCols.has('base_url') ? "COALESCE(base_url, '') AS base_url" : "'' AS base_url";
+        const selGroupLabel = keyCols.has('group_label') ? "COALESCE(group_label, '') AS group_label" : "'' AS group_label";
+        const selEnabled = keyCols.has('enabled') ? 'COALESCE(enabled, 0) AS enabled' : '1 AS enabled';
+        const selStatus = keyCols.has('status') ? "LOWER(COALESCE(status, '')) AS status" : "'' AS status";
+        const selDailyReqCap = keyCols.has('daily_request_cap') ? 'COALESCE(daily_request_cap, 0) AS daily_request_cap' : '0 AS daily_request_cap';
+        const selDailyTokCap = keyCols.has('daily_token_cap') ? 'COALESCE(daily_token_cap, 0) AS daily_token_cap' : '0 AS daily_token_cap';
+        const rows = db.prepare(`
+          SELECT ${selId}, ${selLabel}, ${selBaseUrl}, ${selGroupLabel}, ${selEnabled}, ${selStatus}, ${selDailyReqCap}, ${selDailyTokCap}
+          FROM api_keys
+          WHERE platform = 'custom'
+        `).all();
+        for (const k of rows) {
+          const { endpointScope, info } = deriveGroupForKey(k.base_url, k.group_label, k.label);
+          if (k.id != null) byKeyId.set(Number(k.id), info);
+          if (endpointScope && !byEndpointScope.has(endpointScope)) {
+            byEndpointScope.set(endpointScope, info);
+          }
+        }
+      }
+    } catch {}
+
+    try {
+      const modelCols = getTableColumns(db, 'models');
+      if (modelCols.has('platform') && modelCols.has('model_id')) {
+        const selId = modelCols.has('id') ? 'id' : 'NULL AS id';
+        const selScope = modelCols.has('endpoint_scope') ? "COALESCE(endpoint_scope, '') AS endpoint_scope" : "'' AS endpoint_scope";
+        const selKeyId = modelCols.has('key_id') ? 'key_id' : 'NULL AS key_id';
+        const rows = db.prepare(`
+          SELECT ${selId}, model_id, ${selScope}, ${selKeyId}
+          FROM models
+          WHERE platform = 'custom'
+        `).all();
+        for (const m of rows) {
+          const info = resolveForModel('custom', m.endpoint_scope, m.key_id);
+          if (m.id != null) byModelDbId.set(Number(m.id), info);
+          if (m.model_id && !customModelToProviderKey.has(String(m.model_id))) {
+            customModelToProviderKey.set(String(m.model_id), info.providerKey);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  function resolveForModel(platform, endpointScope, keyId) {
+    const rawPlatform = String(platform || '');
+    if (rawPlatform !== 'custom') {
+      const dir = getProviderDirectoryEntry(rawPlatform);
+      return {
+        providerKey: rawPlatform,
+        rawPlatform,
+        isCustom: false,
+        providerLabel: dir.shortName || rawPlatform,
+        endpointHost: '',
+        endpointUrl: '',
+        ...dir,
+      };
+    }
+    const normScope = normalizeBaseUrl(endpointScope || '');
+    if (normScope && byEndpointScope.has(normScope)) {
+      return byEndpointScope.get(normScope);
+    }
+    if (keyId != null && byKeyId.has(Number(keyId))) {
+      return byKeyId.get(Number(keyId));
+    }
+    if (normScope) {
+      const synthKey = `custom:ep:${slugifyGroupPart(normScope.replace(/^https?:\/\//i, ''))}`;
+      const existing = groupMeta.get(synthKey);
+      if (existing) return existing;
+      const host = hostOfUrl(normScope);
+      const origin = originOfUrl(normScope);
+      const info = makeCustomInfo(synthKey, host || normScope, host, origin);
+      groupMeta.set(synthKey, info);
+      return info;
+    }
+    return makeCustomInfo('custom', 'Custom', '', '');
+  }
+
+  function resolveForKey(platform, keyId, baseUrl, groupLabel, label) {
+    const rawPlatform = String(platform || '');
+    if (rawPlatform !== 'custom') {
+      const dir = getProviderDirectoryEntry(rawPlatform);
+      return {
+        providerKey: rawPlatform,
+        rawPlatform,
+        isCustom: false,
+        providerLabel: dir.shortName || rawPlatform,
+        endpointHost: '',
+        endpointUrl: '',
+        ...dir,
+      };
+    }
+    if (keyId != null && byKeyId.has(Number(keyId))) {
+      return byKeyId.get(Number(keyId));
+    }
+    const normScope = normalizeBaseUrl(baseUrl || '');
+    if (normScope && byEndpointScope.has(normScope)) {
+      return byEndpointScope.get(normScope);
+    }
+    const { info } = deriveGroupForKey(baseUrl, groupLabel, label);
+    return info;
+  }
+
+  function resolveForHistoricalRow(platform, keyId, modelDbId, modelId) {
+    const rawPlatform = String(platform || '');
+    if (rawPlatform !== 'custom') return rawPlatform;
+    if (keyId != null && byKeyId.has(Number(keyId))) {
+      return byKeyId.get(Number(keyId)).providerKey;
+    }
+    if (modelDbId != null && byModelDbId.has(Number(modelDbId))) {
+      return byModelDbId.get(Number(modelDbId)).providerKey;
+    }
+    if (modelId && customModelToProviderKey.has(String(modelId))) {
+      return customModelToProviderKey.get(String(modelId));
+    }
+    return 'custom';
+  }
+
+  return {
+    byKeyId,
+    byEndpointScope,
+    byModelDbId,
+    customModelToProviderKey,
+    groupMeta,
+    resolveForModel,
+    resolveForKey,
+    resolveForHistoricalRow,
+  };
+}
+
 function getProviderSources() {
   try {
     if (fs.existsSync(PROVIDER_SOURCES_PATH)) {
@@ -738,22 +1103,28 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
   const modelCols = getTableColumns(db, 'models');
   if (!modelCols.has('id') || !modelCols.has('platform') || !modelCols.has('model_id')) return empty;
 
+  const customResolver = buildCustomGroupResolver(db);
   const keyCols = getTableColumns(db, 'api_keys');
   const hasApiKeysTable = keyCols.has('platform');
-  const keyStatsByPlatform = new Map();
+  const keyStatsByProviderKey = new Map();
   if (hasApiKeysTable) {
     try {
+      const selKeyId = keyCols.has('id') ? 'id' : 'NULL AS id';
+      const selKeyLabel = keyCols.has('label') ? "COALESCE(label, '') AS label" : "'' AS label";
+      const selKeyBaseUrl = keyCols.has('base_url') ? "COALESCE(base_url, '') AS base_url" : "'' AS base_url";
+      const selKeyGroupLabel = keyCols.has('group_label') ? "COALESCE(group_label, '') AS group_label" : "'' AS group_label";
       const selKeyEnabled = keyCols.has('enabled') ? 'COALESCE(enabled, 0) AS enabled' : '1 AS enabled';
       const selKeyStatus = keyCols.has('status') ? "LOWER(COALESCE(status, '')) AS status" : "'' AS status";
-      const keyRows = db.prepare(`SELECT platform, ${selKeyEnabled}, ${selKeyStatus} FROM api_keys`).all();
+      const keyRows = db.prepare(`SELECT ${selKeyId}, platform, ${selKeyLabel}, ${selKeyBaseUrl}, ${selKeyGroupLabel}, ${selKeyEnabled}, ${selKeyStatus} FROM api_keys`).all();
       for (const kr of keyRows) {
-        const plat = String(kr.platform);
-        const st = keyStatsByPlatform.get(plat) || { totalKeys: 0, activeKeys: 0 };
+        const resolved = customResolver.resolveForKey(kr.platform, kr.id, kr.base_url, kr.group_label, kr.label);
+        const pk = resolved.providerKey;
+        const st = keyStatsByProviderKey.get(pk) || { totalKeys: 0, activeKeys: 0 };
         st.totalKeys += 1;
         if (Number(kr.enabled) === 1 && String(kr.status) !== 'invalid') {
           st.activeKeys += 1;
         }
-        keyStatsByPlatform.set(plat, st);
+        keyStatsByProviderKey.set(pk, st);
       }
     } catch {}
   }
@@ -819,13 +1190,16 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
   const selTpm = modelCols.has('tpm_limit') ? 'tpm_limit' : 'NULL AS tpm_limit';
   const selTpd = modelCols.has('tpd_limit') ? 'tpd_limit' : 'NULL AS tpd_limit';
   const selOverrides = modelCols.has('overrides_json') ? "COALESCE(overrides_json, '{}') AS overrides_json" : "'{}' AS overrides_json";
+  const selEndpointScope = modelCols.has('endpoint_scope') ? "COALESCE(endpoint_scope, '') AS endpoint_scope" : "'' AS endpoint_scope";
+  const selModelKeyId = modelCols.has('key_id') ? 'key_id' : 'NULL AS key_id';
   const whereEnabled = modelCols.has('enabled') ? 'enabled = 1' : '1 = 1';
 
   let rows = [];
   try {
     rows = db.prepare(`
       SELECT id, platform, model_id, ${selDisplay}, ${selBudget}, ${selSize},
-             ${selContext}, ${selVision}, ${selTools}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selOverrides}
+             ${selContext}, ${selVision}, ${selTools}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd},
+             ${selOverrides}, ${selEndpointScope}, ${selModelKeyId}
       FROM models
       WHERE ${whereEnabled}
       ORDER BY platform ASC, display_name ASC
@@ -834,23 +1208,31 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
     return empty;
   }
 
-  const byPlatform = new Map();
+  const byProviderKey = new Map();
+  const providerMetaByKey = new Map();
   const dropdownSet = new Set();
   for (const r of rows) {
-    const platform = String(r.platform);
+    const rawPlatform = String(r.platform);
     const modelId = String(r.model_id);
     const modelDbId = Number(r.id);
-    const keyStats = keyStatsByPlatform.get(platform) || { totalKeys: 0, activeKeys: 0 };
-    const isRetired = retiredKeys.has(`${platform}\0${modelId}`);
+    const resolved = customResolver.resolveForModel(rawPlatform, r.endpoint_scope, r.key_id);
+    const providerKey = resolved.providerKey;
+    if (!providerMetaByKey.has(providerKey)) providerMetaByKey.set(providerKey, resolved);
+    const keyStats = keyStatsByProviderKey.get(providerKey) || { totalKeys: 0, activeKeys: 0 };
+    const isRetired = retiredKeys.has(`${rawPlatform}\0${modelId}`);
     const inChain = hasChainTable ? inChainModelDbIds.has(modelDbId) : true;
-    const rawOv = overrideByKey.get(`${platform}\0${modelId}`) ?? r.overrides_json;
+    const rawOv = overrideByKey.get(`${rawPlatform}\0${modelId}`) ?? r.overrides_json;
     const { overrideFields, catalogDefaults } = parseOverrideDetails(rawOv);
     const resettableFields = overrideFields.filter(
       (f) => EDITABLE_LIMIT_FIELDS.has(f) && Object.prototype.hasOwnProperty.call(catalogDefaults, f),
     );
     const modelItem = {
       modelDbId,
-      platform,
+      platform: rawPlatform,
+      providerKey,
+      providerLabel: resolved.providerLabel,
+      isCustom: resolved.isCustom,
+      endpointHost: resolved.endpointHost || '',
       modelId,
       displayName: String(r.display_name || modelId),
       sizeLabel: String(r.size_label || ''),
@@ -868,8 +1250,8 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       catalogDefaults,
       resettableFields,
     };
-    if (!byPlatform.has(platform)) byPlatform.set(platform, []);
-    byPlatform.get(platform).push(modelItem);
+    if (!byProviderKey.has(providerKey)) byProviderKey.set(providerKey, []);
+    byProviderKey.get(providerKey).push(modelItem);
 
     // Extractor dropdown: ONLY servable models (active valid key, enabled in active chain, not EOL-retired)
     const hasServableKey = hasApiKeysTable ? keyStats.activeKeys > 0 : true;
@@ -879,8 +1261,32 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
   }
 
   const statusOrder = { active: 0, disabled: 1, missing: 2 };
-  const providers = Array.from(byPlatform.entries()).map(([platform, models]) => {
-    const keyStats = keyStatsByPlatform.get(platform) || { totalKeys: 0, activeKeys: 0 };
+  const providers = Array.from(byProviderKey.entries()).map(([providerKey, models]) => {
+    const meta = providerMetaByKey.get(providerKey) || customResolver.resolveForModel(providerKey, '', null);
+    const rawPlatform = meta.rawPlatform || providerKey;
+    const isCustom = Boolean(meta.isCustom);
+    const endpointHost = meta.endpointHost || '';
+    const endpointUrl = meta.endpointUrl || '';
+    let providerLabel;
+    let providerFullLabel;
+    let providerHint;
+    let apiKeyUrl;
+    let isKeyless = false;
+    if (isCustom) {
+      providerLabel = meta.providerLabel || 'Custom';
+      providerFullLabel = endpointHost ? `${providerLabel} (Custom · ${endpointHost})` : `${providerLabel} (Custom)`;
+      providerHint = endpointHost ? `Endpoint custom: ${endpointHost}` : 'Provider custom OpenAI-compatibile';
+      apiKeyUrl = isSafeExternalHttpUrl(endpointUrl) ? endpointUrl : '';
+      isKeyless = false;
+    } else {
+      const dir = getProviderDirectoryEntry(rawPlatform);
+      providerLabel = dir.shortName || rawPlatform;
+      providerFullLabel = dir.fullLabel || rawPlatform;
+      providerHint = dir.hint || '';
+      apiKeyUrl = dir.url || '';
+      isKeyless = Boolean(dir.keyless);
+    }
+    const keyStats = keyStatsByProviderKey.get(providerKey) || { totalKeys: 0, activeKeys: 0 };
     const keyStatus = keyStats.activeKeys > 0
       ? 'active'
       : keyStats.totalKeys > 0
@@ -890,9 +1296,20 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       (m) => m.rpmLimit == null && m.rpdLimit == null && m.tpmLimit == null && m.tpdLimit == null,
     ).length;
     const overrideCount = models.filter((m) => m.overrideFields.length > 0).length;
-    const src = sourcesMap[platform];
+    const src = sourcesMap[providerKey] ?? (providerKey === 'custom' ? sourcesMap.custom : undefined);
+    const savedUrls = normalizeSavedUrls(src);
     return {
-      platform,
+      platform: providerKey,
+      rawPlatform,
+      providerKey,
+      providerLabel,
+      providerFullLabel,
+      providerHint,
+      apiKeyUrl,
+      isKeyless,
+      isCustom,
+      endpointHost,
+      endpointUrl,
       keyStatus,
       totalKeys: keyStats.totalKeys,
       activeKeys: keyStats.activeKeys,
@@ -900,14 +1317,15 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       modelCount: models.length,
       missingLimitsCount,
       overrideCount,
-      savedUrl: src?.url || '',
+      savedUrls,
+      savedUrl: savedUrls[0] || '',
       savedUrlUpdatedAt: src?.updatedAt || null,
-      supportsPublicApi: platform === 'openrouter' || platform === 'sambanova',
+      supportsPublicApi: rawPlatform === 'openrouter' || rawPlatform === 'sambanova',
       models,
     };
   }).sort((a, b) => {
     const ordDiff = (statusOrder[a.keyStatus] ?? 9) - (statusOrder[b.keyStatus] ?? 9);
-    return ordDiff !== 0 ? ordDiff : a.platform.localeCompare(b.platform);
+    return ordDiff !== 0 ? ordDiff : a.providerLabel.localeCompare(b.providerLabel) || a.platform.localeCompare(b.platform);
   });
 
   const modelsForDropdown = Array.from(dropdownSet).sort((a, b) => a.localeCompare(b));
@@ -1579,6 +1997,53 @@ function computeTokenUsage(db, now, context = {}) {
     }
   } catch {}
 
+  const customResolver = buildCustomGroupResolver(db);
+  const keyCols = getTableColumns(db, 'api_keys');
+  const resolvedTotalKeysByPlatform = new Map();
+  const resolvedHealthyKeysByPlatform = new Map();
+  const resolvedRateLimitedKeysByPlatform = new Map();
+  const enabledProviderKeys = new Set();
+  if (keyCols.has('platform')) {
+    try {
+      const selId = keyCols.has('id') ? 'id' : 'NULL AS id';
+      const selLabel = keyCols.has('label') ? "COALESCE(label, '') AS label" : "'' AS label";
+      const selBaseUrl = keyCols.has('base_url') ? "COALESCE(base_url, '') AS base_url" : "'' AS base_url";
+      const selGroupLabel = keyCols.has('group_label') ? "COALESCE(group_label, '') AS group_label" : "'' AS group_label";
+      const selEnabled = keyCols.has('enabled') ? 'COALESCE(enabled, 0) AS enabled' : '1 AS enabled';
+      const selStatus = keyCols.has('status') ? "LOWER(COALESCE(status, '')) AS status" : "'' AS status";
+      for (const k of db.prepare(`SELECT ${selId}, platform, ${selLabel}, ${selBaseUrl}, ${selGroupLabel}, ${selEnabled}, ${selStatus} FROM api_keys`).all()) {
+        const resolved = customResolver.resolveForKey(k.platform, k.id, k.base_url, k.group_label, k.label);
+        const pk = resolved.providerKey;
+        resolvedTotalKeysByPlatform.set(pk, (resolvedTotalKeysByPlatform.get(pk) ?? 0) + 1);
+        const isEnabled = Number(k.enabled) === 1;
+        if (isEnabled) enabledProviderKeys.add(pk);
+        if (isEnabled && k.status !== 'invalid') {
+          resolvedHealthyKeysByPlatform.set(pk, (resolvedHealthyKeysByPlatform.get(pk) ?? 0) + 1);
+        }
+        if (isEnabled && k.status === 'rate_limited') {
+          resolvedRateLimitedKeysByPlatform.set(pk, (resolvedRateLimitedKeysByPlatform.get(pk) ?? 0) + 1);
+        }
+      }
+    } catch {}
+  }
+
+  const resolvedCooldownsByPlatform = new Map();
+  try {
+    const cdCols = getTableColumns(db, 'rate_limit_cooldowns');
+    if (cdCols.has('platform') && cdCols.has('expires_at_ms')) {
+      const selCdKeyId = cdCols.has('key_id') ? 'key_id' : 'NULL AS key_id';
+      const selCdModelId = cdCols.has('model_id') ? 'model_id' : "'' AS model_id";
+      for (const cd of db.prepare(`SELECT platform, ${selCdKeyId}, ${selCdModelId} FROM rate_limit_cooldowns WHERE expires_at_ms > ?`).all(now)) {
+        const pk = customResolver.resolveForHistoricalRow(cd.platform, cd.key_id, null, cd.model_id);
+        resolvedCooldownsByPlatform.set(pk, (resolvedCooldownsByPlatform.get(pk) ?? 0) + 1);
+      }
+    }
+  } catch {
+    for (const [k, v] of activeCooldownsByPlatform.entries()) {
+      resolvedCooldownsByPlatform.set(k, v);
+    }
+  }
+
   const selDisplay = modelCols.has('display_name') ? 'm.display_name' : 'm.model_id AS display_name';
   const selBudget = modelCols.has('monthly_token_budget') ? 'm.monthly_token_budget' : "'' AS monthly_token_budget";
   const selIntel = modelCols.has('intelligence_rank') ? 'm.intelligence_rank' : '999 AS intelligence_rank';
@@ -1591,6 +2056,7 @@ function computeTokenUsage(db, now, context = {}) {
   const selTpm = modelCols.has('tpm_limit') ? 'm.tpm_limit' : 'NULL AS tpm_limit';
   const selTpd = modelCols.has('tpd_limit') ? 'm.tpd_limit' : 'NULL AS tpd_limit';
   const selScope = modelCols.has('endpoint_scope') ? "COALESCE(m.endpoint_scope, '') AS endpoint_scope" : "'' AS endpoint_scope";
+  const selKeyId = modelCols.has('key_id') ? 'm.key_id' : 'NULL AS key_id';
   const selOverrides = modelCols.has('overrides_json') ? "COALESCE(m.overrides_json, '{}') AS overrides_json" : "'{}' AS overrides_json";
   const whereEnabled = modelCols.has('enabled') ? 'm.enabled = 1' : '1 = 1';
   const orderIntel = modelCols.has('intelligence_rank') ? 'm.intelligence_rank ASC, ' : '';
@@ -1601,7 +2067,7 @@ function computeTokenUsage(db, now, context = {}) {
       rawModels = db.prepare(`
         SELECT m.id AS model_db_id, m.platform, m.model_id, ${selDisplay}, ${selBudget},
                pm.priority, pm.enabled, ${selIntel}, ${selSizeLabel}, ${selContext}, ${selVision}, ${selTools},
-               ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selOverrides}
+               ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selKeyId}, ${selOverrides}
         FROM profile_models pm
         JOIN models m ON m.id = pm.model_db_id
         WHERE pm.profile_id = ? AND ${whereEnabled}
@@ -1611,7 +2077,7 @@ function computeTokenUsage(db, now, context = {}) {
       rawModels = db.prepare(`
         SELECT m.id AS model_db_id, m.platform, m.model_id, ${selDisplay}, ${selBudget},
                fc.priority, fc.enabled, ${selIntel}, ${selSizeLabel}, ${selContext}, ${selVision}, ${selTools},
-               ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selOverrides}
+               ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd}, ${selScope}, ${selKeyId}, ${selOverrides}
         FROM fallback_config fc
         JOIN models m ON m.id = fc.model_db_id
         WHERE ${whereEnabled}
@@ -1632,18 +2098,23 @@ function computeTokenUsage(db, now, context = {}) {
     for (const r of usageRows) usageByModel.set(`${r.platform}:${r.model_id}`, Number(r.used ?? 0));
   } catch {}
 
-  const keyCols = getTableColumns(db, 'api_keys');
   const keyCountMap = new Map();
   const keyDailyCapByPlatform = new Map();
   try {
     const statusFilter = keyCols.has('status') ? "AND status IN ('healthy', 'unknown')" : '';
     const hasDailyReqCapCol = keyCols.has('daily_request_cap');
     const hasDailyTokCapCol = keyCols.has('daily_token_cap');
+    const selKeyId = keyCols.has('id') ? 'id' : 'NULL AS id';
+    const selKeyLabel = keyCols.has('label') ? "COALESCE(label, '') AS label" : "'' AS label";
+    const selKeyBaseUrl = keyCols.has('base_url') ? "COALESCE(base_url, '') AS base_url" : "'' AS base_url";
+    const selKeyGroupLabel = keyCols.has('group_label') ? "COALESCE(group_label, '') AS group_label" : "'' AS group_label";
     const reqCapExpr = hasDailyReqCapCol ? 'COALESCE(daily_request_cap, 0) AS daily_request_cap' : '0 AS daily_request_cap';
     const tokCapExpr = hasDailyTokCapCol ? 'COALESCE(daily_token_cap, 0) AS daily_token_cap' : '0 AS daily_token_cap';
-    for (const k of db.prepare(`SELECT platform, ${reqCapExpr}, ${tokCapExpr} FROM api_keys WHERE enabled = 1 ${statusFilter}`).all()) {
-      keyCountMap.set(k.platform, (keyCountMap.get(k.platform) ?? 0) + 1);
-      let entry = keyDailyCapByPlatform.get(k.platform);
+    for (const k of db.prepare(`SELECT ${selKeyId}, platform, ${selKeyLabel}, ${selKeyBaseUrl}, ${selKeyGroupLabel}, ${reqCapExpr}, ${tokCapExpr} FROM api_keys WHERE enabled = 1 ${statusFilter}`).all()) {
+      const resolved = customResolver.resolveForKey(k.platform, k.id, k.base_url, k.group_label, k.label);
+      const pk = resolved.providerKey;
+      keyCountMap.set(pk, (keyCountMap.get(pk) ?? 0) + 1);
+      let entry = keyDailyCapByPlatform.get(pk);
       if (!entry) {
         entry = {
           healthyKeys: 0,
@@ -1714,18 +2185,22 @@ function computeTokenUsage(db, now, context = {}) {
   }
 
   const activeModels = rawModels.filter((m) => {
-    if (m.platform === 'custom' && m.endpoint_scope) {
-      return enabledCustomScopes.has(m.endpoint_scope);
+    if (m.platform === 'custom') {
+      if (m.endpoint_scope) return enabledCustomScopes.has(m.endpoint_scope);
+      const resolved = customResolver.resolveForModel(m.platform, m.endpoint_scope, m.key_id);
+      return enabledProviderKeys.has(resolved.providerKey);
     }
     return platformSet.has(m.platform);
   });
 
   const prelim = activeModels.map((m) => {
+    const resolved = customResolver.resolveForModel(m.platform, m.endpoint_scope, m.key_id);
     const keys = m.platform === 'custom' && m.endpoint_scope
-      ? Math.max(1, customScopeKeyCount.get(m.endpoint_scope) ?? 1)
-      : Math.max(1, keyCountMap.get(m.platform) ?? 1);
+      ? Math.max(1, customScopeKeyCount.get(m.endpoint_scope) ?? (keyCountMap.get(resolved.providerKey) ?? 0))
+      : Math.max(1, keyCountMap.get(resolved.providerKey) ?? 0);
     return {
       m,
+      resolved,
       budget: effectiveMonthlyBudget(m, daysInMonth) * keys,
     };
   });
@@ -1812,13 +2287,21 @@ function computeTokenUsage(db, now, context = {}) {
     const rluCols = getTableColumns(db, 'rate_limit_usage');
     const tokensColExpr = rluCols.has('tokens') ? 'COALESCE(tokens, 0)' : '0';
     const hasModelCol = rluCols.has('model_id');
+    const hasKeyIdCol = rluCols.has('key_id');
+    const hasModelDbIdCol = rluCols.has('model_db_id');
     const modelSelectExpr = hasModelCol ? 'model_id' : "'' AS model_id";
-    const groupByExpr = hasModelCol ? 'GROUP BY platform, model_id' : 'GROUP BY platform';
+    const keyIdSelectExpr = hasKeyIdCol ? 'key_id' : 'NULL AS key_id';
+    const modelDbIdSelectExpr = hasModelDbIdCol ? 'model_db_id' : 'NULL AS model_db_id';
+    const groupCols = ['platform'];
+    if (hasModelCol) groupCols.push('model_id');
+    if (hasKeyIdCol) groupCols.push('key_id');
+    if (hasModelDbIdCol) groupCols.push('model_db_id');
+    const groupByExpr = `GROUP BY ${groupCols.join(', ')}`;
     const windowCaseSql = `CASE WHEN platform = 'google' THEN ? WHEN platform IN (${utcPlaceholders}) THEN ? WHEN platform = 'onomeo' THEN ? ELSE ? END`;
     const queryFloorMs = Math.min(dayAgo, utcStartMs, ptStartMs);
 
     const rluRows = db.prepare(`
-      SELECT platform, ${modelSelectExpr},
+      SELECT platform, ${modelSelectExpr}, ${keyIdSelectExpr}, ${modelDbIdSelectExpr},
              SUM(CASE WHEN kind = 'request' AND created_at_ms > (${windowCaseSql}) THEN 1 ELSE 0 END) AS rpd_used,
              SUM(CASE WHEN kind = 'tokens' AND created_at_ms > (${windowCaseSql}) THEN ${tokensColExpr} ELSE 0 END) AS tpd_used,
              SUM(CASE WHEN kind = 'request' AND created_at_ms > ? THEN 1 ELSE 0 END) AS rpd_used_utc,
@@ -1839,6 +2322,7 @@ function computeTokenUsage(db, now, context = {}) {
     );
 
     for (const r of rluRows) {
+      const pk = customResolver.resolveForHistoricalRow(r.platform, r.key_id, r.model_db_id, r.model_id);
       const rpd = Number(r.rpd_used ?? 0);
       const tpd = Number(r.tpd_used ?? 0);
       const rpdUtc = Number(r.rpd_used_utc ?? 0);
@@ -1846,34 +2330,34 @@ function computeTokenUsage(db, now, context = {}) {
       const rpm = Number(r.rpm_used ?? 0);
       const tpm = Number(r.tpm_used ?? 0);
       if (rpd > 0) {
-        rpdUsedByPlatform.set(r.platform, (rpdUsedByPlatform.get(r.platform) ?? 0) + rpd);
-        if (r.model_id) rpdUsedByModel.set(`${r.platform}:${r.model_id}`, rpd);
+        rpdUsedByPlatform.set(pk, (rpdUsedByPlatform.get(pk) ?? 0) + rpd);
+        if (r.model_id) rpdUsedByModel.set(`${pk}:${r.model_id}`, (rpdUsedByModel.get(`${pk}:${r.model_id}`) ?? 0) + rpd);
       }
       if (tpd > 0) {
-        tpdUsedByPlatform.set(r.platform, (tpdUsedByPlatform.get(r.platform) ?? 0) + tpd);
-        if (r.model_id) tpdUsedByModel.set(`${r.platform}:${r.model_id}`, tpd);
+        tpdUsedByPlatform.set(pk, (tpdUsedByPlatform.get(pk) ?? 0) + tpd);
+        if (r.model_id) tpdUsedByModel.set(`${pk}:${r.model_id}`, (tpdUsedByModel.get(`${pk}:${r.model_id}`) ?? 0) + tpd);
       }
       if (rpdUtc > 0) {
-        rpdUsedUtcByPlatform.set(r.platform, (rpdUsedUtcByPlatform.get(r.platform) ?? 0) + rpdUtc);
+        rpdUsedUtcByPlatform.set(pk, (rpdUsedUtcByPlatform.get(pk) ?? 0) + rpdUtc);
       }
       if (tpdUtc > 0) {
-        tpdUsedUtcByPlatform.set(r.platform, (tpdUsedUtcByPlatform.get(r.platform) ?? 0) + tpdUtc);
+        tpdUsedUtcByPlatform.set(pk, (tpdUsedUtcByPlatform.get(pk) ?? 0) + tpdUtc);
       }
       if (rpm > 0) {
-        rpmUsedByPlatform.set(r.platform, (rpmUsedByPlatform.get(r.platform) ?? 0) + rpm);
-        if (r.model_id) rpmUsedByModel.set(`${r.platform}:${r.model_id}`, rpm);
+        rpmUsedByPlatform.set(pk, (rpmUsedByPlatform.get(pk) ?? 0) + rpm);
+        if (r.model_id) rpmUsedByModel.set(`${pk}:${r.model_id}`, (rpmUsedByModel.get(`${pk}:${r.model_id}`) ?? 0) + rpm);
       }
       if (tpm > 0) {
-        tpmUsedByPlatform.set(r.platform, (tpmUsedByPlatform.get(r.platform) ?? 0) + tpm);
-        if (r.model_id) tpmUsedByModel.set(`${r.platform}:${r.model_id}`, tpm);
+        tpmUsedByPlatform.set(pk, (tpmUsedByPlatform.get(pk) ?? 0) + tpm);
+        if (r.model_id) tpmUsedByModel.set(`${pk}:${r.model_id}`, (tpmUsedByModel.get(`${pk}:${r.model_id}`) ?? 0) + tpm);
       }
       if (r.oldest_req_24h != null) {
-        const prev24 = oldest24hByPlatform.get(r.platform);
-        if (prev24 === undefined || r.oldest_req_24h < prev24) oldest24hByPlatform.set(r.platform, r.oldest_req_24h);
+        const prev24 = oldest24hByPlatform.get(pk);
+        if (prev24 === undefined || r.oldest_req_24h < prev24) oldest24hByPlatform.set(pk, r.oldest_req_24h);
       }
       if (r.oldest_req_5h != null) {
-        const prev5 = oldest5hByPlatform.get(r.platform);
-        if (prev5 === undefined || r.oldest_req_5h < prev5) oldest5hByPlatform.set(r.platform, r.oldest_req_5h);
+        const prev5 = oldest5hByPlatform.get(pk);
+        if (prev5 === undefined || r.oldest_req_5h < prev5) oldest5hByPlatform.set(pk, r.oldest_req_5h);
       }
     }
   } catch {}
@@ -1889,21 +2373,29 @@ function computeTokenUsage(db, now, context = {}) {
     if (reqCols.has('platform') && reqCols.has('model_id') && reqCols.has('created_at')) {
       const inExpr = reqCols.has('input_tokens') ? 'COALESCE(input_tokens, 0)' : '0';
       const outExpr = reqCols.has('output_tokens') ? 'COALESCE(output_tokens, 0)' : '0';
+      const hasReqKeyId = reqCols.has('key_id');
+      const hasReqModelDbId = reqCols.has('model_db_id');
+      const reqKeyIdExpr = hasReqKeyId ? 'key_id' : 'NULL AS key_id';
+      const reqModelDbIdExpr = hasReqModelDbId ? 'model_db_id' : 'NULL AS model_db_id';
+      const wGroupCols = ['platform', 'model_id'];
+      if (hasReqKeyId) wGroupCols.push('key_id');
+      if (hasReqModelDbId) wGroupCols.push('model_db_id');
       for (const w of db.prepare(`
-        SELECT platform, model_id,
+        SELECT platform, model_id, ${reqKeyIdExpr}, ${reqModelDbIdExpr},
                COUNT(*) AS reqs,
                SUM(${inExpr} + ${outExpr}) AS toks
         FROM requests
         WHERE datetime(created_at) >= datetime('now', '-7 days')
-        GROUP BY platform, model_id
+        GROUP BY ${wGroupCols.join(', ')}
       `).all()) {
+        const pk = customResolver.resolveForHistoricalRow(w.platform, w.key_id, w.model_db_id, w.model_id);
         const reqs = Number(w.reqs ?? 0);
         const toks = Number(w.toks ?? 0);
-        weeklyReqByPlatform.set(w.platform, (weeklyReqByPlatform.get(w.platform) ?? 0) + reqs);
-        weeklyTokByPlatform.set(w.platform, (weeklyTokByPlatform.get(w.platform) ?? 0) + toks);
+        weeklyReqByPlatform.set(pk, (weeklyReqByPlatform.get(pk) ?? 0) + reqs);
+        weeklyTokByPlatform.set(pk, (weeklyTokByPlatform.get(pk) ?? 0) + toks);
         if (w.model_id) {
-          weeklyReqByModel.set(`${w.platform}:${w.model_id}`, reqs);
-          weeklyTokByModel.set(`${w.platform}:${w.model_id}`, toks);
+          weeklyReqByModel.set(`${pk}:${w.model_id}`, (weeklyReqByModel.get(`${pk}:${w.model_id}`) ?? 0) + reqs);
+          weeklyTokByModel.set(`${pk}:${w.model_id}`, (weeklyTokByModel.get(`${pk}:${w.model_id}`) ?? 0) + toks);
         }
       }
 
@@ -2088,7 +2580,8 @@ function computeTokenUsage(db, now, context = {}) {
 
   const monthlyResetIso = nextMonthUtcIso(now);
 
-  const modelBudgets = prelim.map(({ m, budget }, idxModel) => {
+  const modelBudgets = prelim.map(({ m, resolved, budget }, idxModel) => {
+    const providerKey = resolved.providerKey;
     let resolvedBudget = budget;
     if (resolvedBudget === 0 && m.platform === 'custom' && m.endpoint_scope) {
       const cap = customScopeTokenCap.get(m.endpoint_scope) ?? 0;
@@ -2099,9 +2592,10 @@ function computeTokenUsage(db, now, context = {}) {
         resolvedBudget = Math.floor(cap / count) + (idx === 0 ? cap % count : 0);
       }
     }
-    const keys = m.platform === 'custom' && m.endpoint_scope
-      ? Math.max(1, customScopeKeyCount.get(m.endpoint_scope) ?? 1)
-      : Math.max(1, keyCountMap.get(m.platform) ?? 1);
+    const rawKeys = m.platform === 'custom' && m.endpoint_scope
+      ? (customScopeKeyCount.get(m.endpoint_scope) ?? (keyCountMap.get(providerKey) ?? 0))
+      : (keyCountMap.get(providerKey) ?? 0);
+    const keys = Math.max(1, rawKeys);
 
     const poolKey = resolvePoolKeyForModel(m.platform, m.model_id, m.endpoint_scope);
     const { resetAt, resetCadence } = resolveResetSchedule(
@@ -2117,12 +2611,12 @@ function computeTokenUsage(db, now, context = {}) {
     const scaledRpdLimit = (m.rpd_limit != null && m.rpd_limit > 0) ? m.rpd_limit * keys : null;
     const scaledRpmLimit = (m.rpm_limit != null && m.rpm_limit > 0) ? m.rpm_limit * keys : null;
     const scaledTpmLimit = (m.tpm_limit != null && m.tpm_limit > 0) ? m.tpm_limit * keys : null;
-    const rpdUsed = rpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
-    const tpdUsed = tpdUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
-    const rpmUsed = rpmUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
-    const tpmUsed = tpmUsedByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
-    const weeklyReqUsed = weeklyReqByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
-    const weeklyTokUsed = weeklyTokByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
+    const rpdUsed = rpdUsedByModel.get(`${providerKey}:${m.model_id}`) ?? 0;
+    const tpdUsed = tpdUsedByModel.get(`${providerKey}:${m.model_id}`) ?? 0;
+    const rpmUsed = rpmUsedByModel.get(`${providerKey}:${m.model_id}`) ?? 0;
+    const tpmUsed = tpmUsedByModel.get(`${providerKey}:${m.model_id}`) ?? 0;
+    const weeklyReqUsed = weeklyReqByModel.get(`${providerKey}:${m.model_id}`) ?? 0;
+    const weeklyTokUsed = weeklyTokByModel.get(`${providerKey}:${m.model_id}`) ?? 0;
     const monthlyUsed = usageByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
     const monthlyBudgetKind = resolveMonthlyBudgetKind(m, resolvedBudget, resetCadence);
     const rawOv = overrideByKey.get(`${m.platform}\0${m.model_id}`) ?? m.overrides_json;
@@ -2180,6 +2674,10 @@ function computeTokenUsage(db, now, context = {}) {
       modelDbId: m.model_db_id,
       displayName: m.display_name || m.model_id,
       platform: m.platform,
+      providerKey,
+      providerLabel: resolved.providerLabel,
+      isCustom: resolved.isCustom,
+      endpointHost: resolved.endpointHost || '',
       modelId: m.model_id,
       priority: m.priority ?? 999,
       intelligenceRank: m.intelligence_rank,
@@ -2197,7 +2695,7 @@ function computeTokenUsage(db, now, context = {}) {
       testSamples: latInfo ? latInfo.testSamples : 0,
       testLatencyMs: latInfo ? latInfo.testLatencyMs : null,
       errorsMonthly,
-      hasKey: keys > 0,
+      hasKey: rawKeys > 0,
       budget: resolvedBudget,
       monthlyRemaining,
       monthlyExpired,
@@ -2266,6 +2764,10 @@ function computeTokenUsage(db, now, context = {}) {
       poolMap.set(poolKey, {
         poolKey,
         platform: mb.platform,
+        providerKey: mb.providerKey,
+        providerLabel: mb.providerLabel,
+        isCustom: mb.isCustom,
+        endpointHost: mb.endpointHost,
         budget: mb.budget,
         remaining: 0,
         expired: 0,
@@ -2320,7 +2822,8 @@ function computeTokenUsage(db, now, context = {}) {
 
   const providerMap = new Map();
   for (const p of pools) {
-    const existing = providerMap.get(p.platform);
+    const pk = p.providerKey;
+    const existing = providerMap.get(pk);
     const poolCappedUsed = p.budget > 0 ? Math.min(p.budget, p.used) : 0;
     const isSharedPool = !PER_MODEL_BUDGET_PLATFORMS.has(p.platform);
     if (existing) {
@@ -2353,8 +2856,13 @@ function computeTokenUsage(db, now, context = {}) {
         existing.resetCadence = p.resetCadence;
       }
     } else {
-      providerMap.set(p.platform, {
-        platform: p.platform,
+      providerMap.set(pk, {
+        platform: pk,
+        providerKey: pk,
+        rawPlatform: p.platform,
+        providerLabel: p.providerLabel,
+        isCustom: p.isCustom,
+        endpointHost: p.endpointHost,
         budget: p.budget,
         monthlyBudgetKind: p.monthlyBudgetKind,
         used: poolCappedUsed,
@@ -2367,18 +2875,18 @@ function computeTokenUsage(db, now, context = {}) {
         dailyTokenKind: p.dailyTokenKind,
         modelCount: 0,
         unpublishedCount: 0,
-        rpdUsed: rpdUsedByPlatform.get(p.platform) ?? 0,
+        rpdUsed: rpdUsedByPlatform.get(pk) ?? 0,
         rpdLimit: null,
         rpdRemaining: null,
-        rpmUsed: rpmUsedByPlatform.get(p.platform) ?? 0,
-        tpmUsed: tpmUsedByPlatform.get(p.platform) ?? 0,
-        weeklyReqUsed: weeklyReqByPlatform.get(p.platform) ?? 0,
-        weeklyTokUsed: weeklyTokByPlatform.get(p.platform) ?? 0,
+        rpmUsed: rpmUsedByPlatform.get(pk) ?? 0,
+        tpmUsed: tpmUsedByPlatform.get(pk) ?? 0,
+        weeklyReqUsed: weeklyReqByPlatform.get(pk) ?? 0,
+        weeklyTokUsed: weeklyTokByPlatform.get(pk) ?? 0,
         weeklyTokenBudget: 0,
         weeklyReqBudget: null,
         monthlyReqBudget: null,
         monthlyReqRemaining: null,
-        tpdUsed: tpdUsedByPlatform.get(p.platform) ?? 0,
+        tpdUsed: tpdUsedByPlatform.get(pk) ?? 0,
         tpdLimit: p.tpdLimit ?? null,
         tpdRemaining: null,
         rpmMax: null,
@@ -2389,17 +2897,17 @@ function computeTokenUsage(db, now, context = {}) {
         monthlyResetAt: p.monthlyResetAt,
         monthlyResetCadence: p.monthlyResetCadence,
         isSharedPool,
-        activeCooldowns: activeCooldownsByPlatform.get(p.platform) ?? 0,
-        totalKeys: totalKeysByPlatform.get(p.platform) ?? 0,
-        healthyKeys: healthyKeysByPlatform.get(p.platform) ?? 0,
-        rateLimitedKeys: rateLimitedKeysByPlatform.get(p.platform) ?? 0,
+        activeCooldowns: resolvedCooldownsByPlatform.get(pk) ?? activeCooldownsByPlatform.get(pk) ?? 0,
+        totalKeys: resolvedTotalKeysByPlatform.get(pk) ?? totalKeysByPlatform.get(pk) ?? 0,
+        healthyKeys: resolvedHealthyKeysByPlatform.get(pk) ?? healthyKeysByPlatform.get(pk) ?? 0,
+        rateLimitedKeys: resolvedRateLimitedKeysByPlatform.get(pk) ?? rateLimitedKeysByPlatform.get(pk) ?? 0,
       });
     }
   }
 
   for (let i = 0; i < modelBudgets.length; i++) {
     const mb = modelBudgets[i];
-    const summary = providerMap.get(mb.platform);
+    const summary = providerMap.get(mb.providerKey);
     if (!summary) continue;
     summary.modelCount += 1;
     summary.allUsed += mb.used;
@@ -2641,38 +3149,102 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
       outputTokens: Number(r.outputTokens ?? 0),
     }));
 
-    const byPlatform = db.prepare(`
+    const customResolver = buildCustomGroupResolver(db);
+    const hasReqKeyId = reqCols.has('key_id');
+    const hasReqModelDbId = reqCols.has('model_db_id');
+    const hasReqModelId = reqCols.has('model_id');
+    const hasReqTtfb = reqCols.has('ttfb_ms');
+    const hasReqLat = reqCols.has('latency_ms');
+    const hasReqInTok = reqCols.has('input_tokens');
+    const hasReqOutTok = reqCols.has('output_tokens');
+    const selKeyId = hasReqKeyId ? 'key_id' : 'NULL AS key_id';
+    const selModelDbId = hasReqModelDbId ? 'model_db_id' : 'NULL AS model_db_id';
+    const selModelId = hasReqModelId ? 'model_id' : "'' AS model_id";
+    const selLat = hasReqLat ? 'latency_ms' : '0 AS latency_ms';
+    const selTtfb = hasReqTtfb ? 'ttfb_ms' : 'NULL AS ttfb_ms';
+    const selInTok = hasReqInTok ? 'COALESCE(input_tokens, 0) AS input_tokens' : '0 AS input_tokens';
+    const selOutTok = hasReqOutTok ? 'COALESCE(output_tokens, 0) AS output_tokens' : '0 AS output_tokens';
+
+    const byPlatformAcc = new Map();
+    const rawPlatRows = db.prepare(`
       SELECT
-        platform,
-        COUNT(*) AS requests,
-        COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS successCount,
-        COALESCE(SUM(CASE WHEN status != 'success' AND status != 'canceled' THEN 1 ELSE 0 END), 0) AS failureCount,
-        ${avgLatExpr} AS avgLatencyMs,
-        ${ttfbExpr} AS avgTtfbMs,
-        COALESCE(SUM(input_tokens), 0) AS inputTokens,
-        COALESCE(SUM(output_tokens), 0) AS outputTokens
+        platform, ${selKeyId}, ${selModelDbId}, ${selModelId}, status,
+        ${selLat}, ${selTtfb}, ${selInTok}, ${selOutTok}
       FROM requests
       WHERE ${whereWindow}
-      GROUP BY platform
-      ORDER BY requests DESC
-      LIMIT 12
-    `).all().map((r) => {
-      const reqs = Number(r.requests ?? 0);
-      const ok = Number(r.successCount ?? 0);
-      const fail = Number(r.failureCount ?? 0);
-      const rated = ok + fail;
-      return {
-        platform: r.platform,
-        requests: reqs,
-        successCount: ok,
-        failureCount: fail,
-        successRate: rated > 0 ? Math.round((ok / rated) * 100) : 0,
-        avgLatencyMs: Number(r.avgLatencyMs ?? 0),
-        avgTtfbMs: r.avgTtfbMs != null ? Number(r.avgTtfbMs) : null,
-        inputTokens: Number(r.inputTokens ?? 0),
-        outputTokens: Number(r.outputTokens ?? 0),
-      };
-    });
+    `).all();
+    for (const r of rawPlatRows) {
+      const rawPlatform = String(r.platform || '');
+      const providerKey = customResolver.resolveForHistoricalRow(rawPlatform, r.key_id, r.model_db_id, r.model_id);
+      let acc = byPlatformAcc.get(providerKey);
+      if (!acc) {
+        let providerLabel;
+        let isCustom = false;
+        if (rawPlatform === 'custom') {
+          isCustom = true;
+          const meta = customResolver.groupMeta.get(providerKey)
+            || customResolver.byModelDbId.get(Number(r.model_db_id))
+            || customResolver.byKeyId.get(Number(r.key_id));
+          providerLabel = meta?.providerLabel || (providerKey === 'custom' ? 'Custom' : providerKey);
+        } else {
+          providerLabel = getProviderDirectoryEntry(rawPlatform).shortName || rawPlatform;
+        }
+        acc = {
+          platform: providerKey,
+          providerKey,
+          rawPlatform,
+          providerLabel,
+          isCustom,
+          requests: 0,
+          successCount: 0,
+          failureCount: 0,
+          latSum: 0,
+          latCount: 0,
+          ttfbSum: 0,
+          ttfbCount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+        };
+        byPlatformAcc.set(providerKey, acc);
+      }
+      acc.requests += 1;
+      const isOk = r.status === 'success';
+      const isCanceled = r.status === 'canceled';
+      if (isOk) acc.successCount += 1;
+      else if (!isCanceled) acc.failureCount += 1;
+      if (isOk && Number(r.latency_ms) > 0) {
+        acc.latSum += Number(r.latency_ms);
+        acc.latCount += 1;
+      }
+      if (isOk && r.ttfb_ms != null && Number(r.ttfb_ms) > 0) {
+        acc.ttfbSum += Number(r.ttfb_ms);
+        acc.ttfbCount += 1;
+      }
+      acc.inputTokens += Number(r.input_tokens ?? 0);
+      acc.outputTokens += Number(r.output_tokens ?? 0);
+    }
+
+    const byPlatform = Array.from(byPlatformAcc.values())
+      .sort((a, b) => b.requests - a.requests || a.platform.localeCompare(b.platform))
+      .slice(0, 12)
+      .map((acc) => {
+        const rated = acc.successCount + acc.failureCount;
+        return {
+          platform: acc.providerKey,
+          providerKey: acc.providerKey,
+          rawPlatform: acc.rawPlatform,
+          providerLabel: acc.providerLabel,
+          isCustom: acc.isCustom,
+          requests: acc.requests,
+          successCount: acc.successCount,
+          failureCount: acc.failureCount,
+          successRate: rated > 0 ? Math.round((acc.successCount / rated) * 100) : 0,
+          avgLatencyMs: acc.latCount > 0 ? Math.round(acc.latSum / acc.latCount) : 0,
+          avgTtfbMs: acc.ttfbCount > 0 ? Math.round(acc.ttfbSum / acc.ttfbCount) : null,
+          inputTokens: acc.inputTokens,
+          outputTokens: acc.outputTokens,
+        };
+      });
 
     const failCount = Number(sumRow.failureCount ?? 0);
     const ratedTotal = okCount + failCount;
@@ -4958,28 +5530,44 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // 7g. Save/delete manual priority documentation URL per provider (provider-sources.json, never writes SQLite)
+  // 7g. Save/delete manual priority documentation URLs per provider (provider-sources.json, never writes SQLite)
   if (req.method === 'PUT' && url.pathname === '/api/limits/sources') {
     (async () => {
-      const { platform, url: docUrl } = await readJsonBody(req, { maxBytes: 64_000 });
-      const plat = String(platform || '').trim().toLowerCase();
-      if (!plat || !/^[a-z0-9][a-z0-9_-]{0,49}$/.test(plat)) {
+      const body = await readJsonBody(req, { maxBytes: 64_000 });
+      const plat = String(body.platform || '').trim().toLowerCase();
+      if (!plat || !/^[a-z0-9][a-z0-9_.:-]{0,119}$/.test(plat)) {
         sendJson(400, { error: 'Provider non valido' });
         return;
       }
-      const cleanUrl = String(docUrl || '').trim();
-      const sources = getProviderSources();
-      if (!cleanUrl) {
-        delete sources[plat];
-      } else {
-        if (!isSafeExternalHttpUrl(cleanUrl)) {
-          sendJson(400, { error: 'URL non valido (richiesto http/https pubblico)' });
+      const rawUrls = Array.isArray(body.urls)
+        ? body.urls
+        : (typeof body.url === 'string' ? [body.url] : []);
+      const seen = new Set();
+      const cleanUrls = [];
+      for (const item of rawUrls) {
+        const u = String(item || '').trim();
+        if (!u || seen.has(u)) continue;
+        seen.add(u);
+        cleanUrls.push(u);
+      }
+      if (cleanUrls.length > MAX_PROVIDER_DOC_URLS) {
+        sendJson(400, { error: `Massimo ${MAX_PROVIDER_DOC_URLS} URL per provider` });
+        return;
+      }
+      for (const u of cleanUrls) {
+        if (!isSafeExternalHttpUrl(u)) {
+          sendJson(400, { error: `URL non valido (richiesto http/https pubblico): ${u}` });
           return;
         }
-        sources[plat] = { url: cleanUrl, updatedAt: new Date().toISOString() };
+      }
+      const sources = getProviderSources();
+      if (cleanUrls.length === 0) {
+        delete sources[plat];
+      } else {
+        sources[plat] = { urls: cleanUrls, url: cleanUrls[0], updatedAt: new Date().toISOString() };
       }
       saveProviderSources(sources);
-      sendJson(200, { success: true, platform: plat, url: cleanUrl });
+      sendJson(200, { success: true, platform: plat, urls: cleanUrls, url: cleanUrls[0] || '' });
     })().catch((err) => {
       const code = err?.statusCode || 400;
       sendJson(code, { error: err?.message || 'JSON non valido', ...(err?.details ? { details: err.details } : {}) });
@@ -5008,24 +5596,39 @@ const server = http.createServer((req, res) => {
       if (!db) return sendJson(503, { error: 'Database SQLite non disponibile' });
       let inv;
       try { inv = computeLimitsInventory(db); } finally { if (typeof db.close === 'function') db.close(); }
-      const prov = inv.providers.find((p) => p.platform === platform);
+      const prov = inv.providers.find((p) => p.providerKey === platform || p.platform === platform);
       if (!prov) return sendJson(404, { error: `Nessun modello attivo trovato per "${platform}"` });
 
       const modelFilter = input.model ? String(input.model).trim() : 'auto';
       const useDecision = Boolean(input.useDecision);
       const decisionModel = input.decisionModel ? String(input.decisionModel).trim() : 'auto';
       const pastedText = typeof input.pastedText === 'string' ? input.pastedText.trim().slice(0, 100_000) : '';
-      const customUrl = typeof input.customUrl === 'string' && input.customUrl.trim() ? input.customUrl.trim() : prov.savedUrl;
+      let targetUrls = [];
+      if (Array.isArray(input.customUrls)) {
+        const seen = new Set();
+        for (const u of input.customUrls) {
+          const clean = String(u || '').trim();
+          if (!clean || seen.has(clean)) continue;
+          seen.add(clean);
+          targetUrls.push(clean);
+          if (targetUrls.length >= MAX_PROVIDER_DOC_URLS) break;
+        }
+      } else if (typeof input.customUrl === 'string' && input.customUrl.trim()) {
+        targetUrls = [input.customUrl.trim()];
+      } else {
+        targetUrls = Array.isArray(prov.savedUrls) ? prov.savedUrls : [];
+      }
 
       const warnings = [];
       let sourceUsed = null;
       let sourceUrl = null;
+      let sourceUrls = [];
       let sourceText = '';
       let structuredSpecs = new Map();
 
       // Always fetch deterministic public structured API specs when available (zero LLM hallucinations for context/tools/vision)
       if (prov.supportsPublicApi && !pastedText) {
-        const pub = await fetchPublicStructuredSpecs(platform, prov.models);
+        const pub = await fetchPublicStructuredSpecs(prov.rawPlatform || platform, prov.models);
         if (pub.ok) {
           structuredSpecs = pub.specs;
         } else if (pub.error) {
@@ -5033,9 +5636,9 @@ const server = http.createServer((req, res) => {
         }
       }
 
-      // Resolve text source priority: 1) pastedText, 2) custom/saved URL, 3) web_search MCP
+      // Resolve text source priority: 1) pastedText, 2) custom/saved URLs, 3) web_search MCP
       let unifiedKey = null;
-      const needLlm = Boolean(pastedText || customUrl || input.useWebSearch !== false);
+      const needLlm = Boolean(pastedText || targetUrls.length > 0 || input.useWebSearch !== false);
       const adminConnected = getAdminStatus(authUser).connected;
       if (!adminConnected) {
         warnings.push('REST Admin non connessa: estrazione LLM e verifica Decision disabilitate.');
@@ -5048,18 +5651,34 @@ const server = http.createServer((req, res) => {
       if (pastedText) {
         sourceUsed = 'manual_paste';
         sourceUrl = null;
+        sourceUrls = [];
         sourceText = pastedText;
-      } else if (customUrl) {
-        const fetched = await smartFetchDocText(customUrl);
-        if (fetched.ok) {
-          sourceUsed = fetched.method;
-          sourceUrl = fetched.sourceUrl;
-          sourceText = fetched.text;
-        } else {
-          warnings.push(fetched.error || 'Impossibile leggere URL salvato');
+      } else if (targetUrls.length > 0) {
+        const results = await Promise.all(targetUrls.map((u) => smartFetchDocText(u)));
+        const okList = [];
+        for (const r of results) {
+          if (r.ok) okList.push(r);
+          else warnings.push(`${r.sourceUrl}: ${r.error || 'Impossibile leggere URL'}`);
+        }
+        if (okList.length === 1) {
+          sourceUsed = okList[0].method;
+          sourceUrl = okList[0].sourceUrl;
+          sourceUrls = [okList[0].sourceUrl];
+          sourceText = okList[0].text;
+        } else if (okList.length > 1) {
+          const perDocBudget = Math.floor(36_000 / okList.length);
+          sourceUsed = 'multi_url';
+          sourceUrl = okList[0].sourceUrl;
+          sourceUrls = okList.map((r) => r.sourceUrl);
+          sourceText = okList
+            .map((r, i) => `=== SOURCE ${i + 1}: ${r.sourceUrl} ===\n${r.text.slice(0, perDocBudget)}`)
+            .join('\n\n');
         }
       } else if (unifiedKey && input.useWebSearch !== false) {
-        const searchRes = await callFreeLlmWebSearch(unifiedKey, `${platform} api free tier rate limits rpm rpd tpm tpd docs`);
+        const searchQuery = prov.isCustom
+          ? `${prov.providerLabel}${prov.endpointHost ? ' ' + prov.endpointHost : ''} api free tier rate limits rpm rpd tpm tpd docs`
+          : `${prov.providerLabel || prov.platform} api free tier rate limits rpm rpd tpm tpd docs`;
+        const searchRes = await callFreeLlmWebSearch(unifiedKey, searchQuery);
         if (searchRes.ok && searchRes.results.length > 0) {
           const topUrl = searchRes.results[0]?.url;
           if (topUrl) {
@@ -5067,12 +5686,14 @@ const server = http.createServer((req, res) => {
             if (fetched.ok) {
               sourceUsed = `${fetched.method}+search`;
               sourceUrl = fetched.sourceUrl;
+              sourceUrls = [fetched.sourceUrl];
               sourceText = fetched.text;
             }
           }
           if (!sourceText) {
             sourceUsed = 'web_search_snippets';
             sourceUrl = searchRes.results[0]?.url || null;
+            sourceUrls = sourceUrl ? [sourceUrl] : [];
             sourceText = searchRes.results.map((r) => `[Source: ${r.url}]\n${r.title}\n${r.content || ''}`).join('\n\n');
           }
         } else {
@@ -5084,7 +5705,10 @@ const server = http.createServer((req, res) => {
       const llmByModel = new Map();
       let llmModelUsed = null;
       if (sourceText && unifiedKey) {
-        const ext = await runLimitsExtractionLlm(unifiedKey, modelFilter, platform, prov.models, sourceText, sourceUrl);
+        const llmProviderName = prov.isCustom && prov.endpointHost
+          ? `${prov.providerLabel} (${prov.endpointHost})`
+          : (prov.providerLabel || prov.platform);
+        const ext = await runLimitsExtractionLlm(unifiedKey, modelFilter, llmProviderName, prov.models, sourceText, sourceUrl);
         if (ext.ok) {
           llmModelUsed = ext.modelUsed;
           for (const p of ext.proposals) {
@@ -5171,10 +5795,14 @@ const server = http.createServer((req, res) => {
         warnings.push('Nessuna proposta estratta per i modelli attivi di questo provider.');
       }
 
+      const publicApiUrl = structuredSpecs.size > 0
+        ? `https://${(prov.rawPlatform || platform) === 'openrouter' ? 'openrouter.ai' : 'api.sambanova.ai'}/api/v1/models`
+        : null;
       sendJson(200, {
         platform,
         sourceUsed: sourceUsed || (structuredSpecs.size > 0 ? 'public_api' : 'none'),
-        sourceUrl: sourceUrl || (structuredSpecs.size > 0 ? `https://${platform === 'openrouter' ? 'openrouter.ai' : 'api.sambanova.ai'}/api/v1/models` : null),
+        sourceUrl: sourceUrl || publicApiUrl,
+        sourceUrls: sourceUrls.length > 0 ? sourceUrls : (publicApiUrl ? [publicApiUrl] : []),
         modelUsed: llmModelUsed,
         decisionUsed: useDecision,
         warnings,

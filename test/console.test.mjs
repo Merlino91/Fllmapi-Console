@@ -100,6 +100,28 @@ const toggleThemeBlock = html.slice(
 );
 assert.ok(toggleThemeBlock.includes('renderLimitsProviders'), 'toggleTheme must call renderLimitsProviders');
 
+// 4. Static HTML checks for new enhancements
+assert.ok(
+  /function\s+autoSizeLimitsPaste\s*\(/.test(html)
+    && html.includes('autoSizeLimitsPaste(this)')
+    && html.includes('autoSizeLimitsPaste(el)'),
+  'autoSizeLimitsPaste must be defined and used in public/index.html',
+);
+assert.ok(
+  html.includes('+ Aggiungi URL') && html.includes('addLimitsUrlRow('),
+  'Expected + Aggiungi URL button and addLimitsUrlRow helper in public/index.html',
+);
+const accordionRowIdx = html.indexOf('onclick="toggleLimitsProvider(');
+assert.ok(accordionRowIdx !== -1, 'Expected toggleLimitsProvider accordion button in public/index.html');
+const accordionBtnEndIdx = html.indexOf('</button>', accordionRowIdx);
+assert.ok(accordionBtnEndIdx !== -1, 'Expected closing </button> for toggleLimitsProvider');
+const accordionBtnSnippet = html.slice(accordionRowIdx, accordionBtnEndIdx);
+assert.equal(
+  /<a\b/i.test(accordionBtnSnippet),
+  false,
+  'Sync Limiti provider accordion <button> must NOT nest an <a> tag',
+);
+
 const safeHexMatch = html.match(/function safeThemeBrandHex\(hex\)\s*\{[\s\S]*?\n    \}/);
 assert.ok(safeHexMatch, 'Expected safeThemeBrandHex definition in public/index.html');
 const safeHexCtx = { document: { documentElement: { classList: { contains: () => false } } } };
@@ -890,24 +912,27 @@ try {
       id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
       monthly_token_budget TEXT DEFAULT '', intelligence_rank INTEGER DEFAULT 999, size_label TEXT DEFAULT '',
       rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
-      endpoint_scope TEXT DEFAULT '', enabled INTEGER DEFAULT 1
+      endpoint_scope TEXT DEFAULT '', key_id INTEGER, enabled INTEGER DEFAULT 1
     );
     CREATE TABLE model_overrides (
       platform TEXT NOT NULL, model_id TEXT NOT NULL, overrides_json TEXT NOT NULL,
       PRIMARY KEY (platform, model_id)
     );
     CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
-    CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1, last_checked_at TEXT);
+    CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, group_label TEXT, base_url TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1, last_checked_at TEXT);
     CREATE TABLE model_monthly_usage (platform TEXT, model_id TEXT, month TEXT, tokens INTEGER);
     CREATE TABLE rate_limit_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, key_id INTEGER, kind TEXT, tokens INTEGER, created_at_ms INTEGER);
     CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, ttfb_ms INTEGER, status TEXT DEFAULT 'success', error TEXT, caller TEXT, success INTEGER DEFAULT 1, created_at TEXT);
     CREATE TABLE request_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, platform TEXT NOT NULL, model_id TEXT NOT NULL, key_ordinal INTEGER NOT NULL DEFAULT 1, outcome TEXT NOT NULL, start_offset_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE response_cache (cache_key TEXT PRIMARY KEY, body_json TEXT NOT NULL, platform TEXT NOT NULL, model_id TEXT NOT NULL, key_id INTEGER, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, hit_count INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL, last_hit_at_ms INTEGER, expires_at_ms INTEGER NOT NULL);
     CREATE TABLE provider_quota_state (platform TEXT NOT NULL, key_id INTEGER NOT NULL, quota_pool_key TEXT NOT NULL, metric TEXT NOT NULL, limit_value INTEGER, remaining_value INTEGER, reset_at TEXT, reset_strategy TEXT NOT NULL DEFAULT 'unknown', source TEXT NOT NULL DEFAULT 'probe', confidence REAL NOT NULL DEFAULT 0, notes TEXT, observed_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (platform, key_id, quota_pool_key, metric));
-    INSERT INTO api_keys (platform, label, status, enabled) VALUES ('groq', 'gq-main', 'healthy', 1);
-    INSERT INTO models (platform, model_id, display_name, monthly_token_budget, intelligence_rank, size_label, enabled) VALUES
-      ('groq', 'gpt-oss-20b', 'GPT-OSS 20B', '~6M', 10, 'Medium', 1),
-      ('openrouter', 'particle-ai/particle-1:free', 'Particle 1 (free)', '', 50, 'Medium', 0);
+    INSERT INTO api_keys (platform, label, group_label, base_url, status, enabled) VALUES
+      ('groq', 'gq-main', NULL, NULL, 'healthy', 1),
+      ('custom', 'inc-1', 'Inception Labs', 'https://api.inceptionlabs.ai/v1', 'healthy', 1);
+    INSERT INTO models (platform, model_id, display_name, monthly_token_budget, intelligence_rank, size_label, endpoint_scope, key_id, enabled) VALUES
+      ('groq', 'gpt-oss-20b', 'GPT-OSS 20B', '~6M', 10, 'Medium', '', NULL, 1),
+      ('openrouter', 'particle-ai/particle-1:free', 'Particle 1 (free)', '', 50, 'Medium', '', NULL, 0),
+      ('custom', 'mercury-2', 'Mercury 2', '', 20, 'Medium', 'https://api.inceptionlabs.ai/v1', 2, 1);
     INSERT INTO fallback_config (model_db_id, priority, enabled) VALUES (1, 10, 1);
   `);
   adminDb.prepare(`INSERT INTO users (email, password_hash) VALUES (?, ?)`).run('op@test.local', pwHash);
@@ -1082,6 +1107,61 @@ try {
     const saveUrlRes = await fetch(`${base}/api/limits/sources`, { method: 'PUT', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'groq', url: 'https://console.groq.com/docs/rate-limits.md' }) });
     assert.equal(saveUrlRes.status, 200);
 
+    // Multi-URL PUT /api/limits/sources tests
+    const inceptionUrls = ['https://docs.inceptionlabs.ai/limits', 'https://docs.inceptionlabs.ai/models'];
+    const saveMultiRes = await fetch(`${base}/api/limits/sources`, {
+      method: 'PUT',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'custom:group:inception-labs', urls: inceptionUrls }),
+    });
+    assert.equal(saveMultiRes.status, 200);
+    const limAfterMultiRes = await fetch(`${base}/api/limits`, { headers: hdr });
+    assert.equal(limAfterMultiRes.status, 200);
+    const limAfterMultiJson = await limAfterMultiRes.json();
+    const incProv = limAfterMultiJson.providers.find((p) => p.platform === 'custom:group:inception-labs');
+    assert.ok(incProv, 'Expected custom:group:inception-labs in GET /api/limits');
+    assert.equal(incProv.savedUrls.length, 2, 'Expected 2 savedUrls for custom:group:inception-labs');
+    assert.deepEqual(incProv.savedUrls, inceptionUrls);
+    assert.equal(incProv.savedUrl, inceptionUrls[0], 'Expected savedUrl to equal first URL');
+
+    const tooManyUrlsRes = await fetch(`${base}/api/limits/sources`, {
+      method: 'PUT',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: 'custom:group:inception-labs',
+        urls: [
+          'https://docs.inceptionlabs.ai/1',
+          'https://docs.inceptionlabs.ai/2',
+          'https://docs.inceptionlabs.ai/3',
+          'https://docs.inceptionlabs.ai/4',
+          'https://docs.inceptionlabs.ai/5',
+          'https://docs.inceptionlabs.ai/6',
+        ],
+      }),
+    });
+    assert.equal(tooManyUrlsRes.status, 400, '6 URLs must return 400');
+
+    const ssrfMultiRes = await fetch(`${base}/api/limits/sources`, {
+      method: 'PUT',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: 'custom:group:inception-labs',
+        urls: ['https://docs.inceptionlabs.ai/limits', 'http://127.0.0.1:8080/internal'],
+      }),
+    });
+    assert.equal(ssrfMultiRes.status, 400, 'SSRF URL inside urls array must return 400');
+
+    const deleteMultiRes = await fetch(`${base}/api/limits/sources`, {
+      method: 'PUT',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'custom:group:inception-labs', urls: [] }),
+    });
+    assert.equal(deleteMultiRes.status, 200, 'Empty urls array must delete saved entry');
+    const limAfterDelJson = await (await fetch(`${base}/api/limits`, { headers: hdr })).json();
+    const incProvAfterDel = limAfterDelJson.providers.find((p) => p.platform === 'custom:group:inception-labs');
+    assert.deepEqual(incProvAfterDel.savedUrls, [], 'Expected savedUrls cleared after delete');
+    assert.equal(incProvAfterDel.savedUrl, '', 'Expected savedUrl empty after delete');
+
     const decRes = await fetch(`${base}/api/admin/decisions/models`, { headers: hdr });
     assert.equal(decRes.status, 200);
     assert.equal((await decRes.json()).models[0].modelId, 'gemini-decision-1');
@@ -1117,6 +1197,150 @@ try {
     await new Promise((resolve) => { bridgeChild.once('exit', resolve); bridgeChild.kill(); setTimeout(resolve, 1000); });
     await new Promise((resolve) => mockAdminSrv.close(resolve));
   }
+
+  // 6. Custom provider grouping tests (isolated temp SQLite DB with real FreeLLMAPI columns)
+  const customDbPath = path.join(tmpDir, 'custom_grouping.db');
+  const customDb = new DatabaseSync(customDbPath);
+  customDb.exec(`
+    CREATE TABLE api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      platform TEXT,
+      label TEXT,
+      group_label TEXT,
+      base_url TEXT,
+      status TEXT DEFAULT 'healthy',
+      enabled INTEGER DEFAULT 1,
+      last_checked_at TEXT
+    );
+    CREATE TABLE models (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      platform TEXT,
+      model_id TEXT,
+      display_name TEXT,
+      monthly_token_budget TEXT DEFAULT '',
+      intelligence_rank INTEGER DEFAULT 999,
+      size_label TEXT DEFAULT '',
+      rpm_limit INTEGER,
+      rpd_limit INTEGER,
+      tpm_limit INTEGER,
+      tpd_limit INTEGER,
+      context_window INTEGER,
+      supports_tools INTEGER DEFAULT 0,
+      supports_vision INTEGER DEFAULT 0,
+      endpoint_scope TEXT DEFAULT '',
+      key_id INTEGER,
+      enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE model_overrides (
+      platform TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      overrides_json TEXT NOT NULL,
+      PRIMARY KEY (platform, model_id)
+    );
+    CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
+    CREATE TABLE model_monthly_usage (platform TEXT, model_id TEXT, month TEXT, tokens INTEGER);
+    CREATE TABLE rate_limit_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, key_id INTEGER, kind TEXT, tokens INTEGER, created_at_ms INTEGER);
+    CREATE TABLE requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      platform TEXT,
+      model_id TEXT,
+      model_db_id INTEGER,
+      key_id INTEGER,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      latency_ms INTEGER,
+      ttfb_ms INTEGER,
+      status TEXT DEFAULT 'success',
+      error TEXT,
+      caller TEXT,
+      success INTEGER DEFAULT 1,
+      created_at TEXT
+    );
+    CREATE TABLE request_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_id INTEGER NOT NULL,
+      ordinal INTEGER NOT NULL,
+      platform TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      key_ordinal INTEGER NOT NULL DEFAULT 1,
+      outcome TEXT NOT NULL,
+      start_offset_ms INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO api_keys (id, platform, label, group_label, base_url, status, enabled) VALUES
+      (1, 'custom', 'inc-key-1', 'Inception Labs', 'https://api.inceptionlabs.ai/v1', 'healthy', 1),
+      (2, 'custom', 'inc-key-2', 'Inception Labs', 'https://api.inceptionlabs.ai/v1', 'healthy', 1),
+      (3, 'custom', 'MyRelay', NULL, 'https://api.myrelay.dev/v1', 'healthy', 1);
+    INSERT INTO models (id, platform, model_id, display_name, rpm_limit, endpoint_scope, key_id, enabled) VALUES
+      (1, 'custom', 'mercury-2', 'Mercury 2', 30, 'https://api.inceptionlabs.ai/v1', 1, 1),
+      (2, 'custom', 'relay-fast', 'Relay Fast', 20, 'https://api.myrelay.dev/v1', 3, 1);
+    INSERT INTO fallback_config (model_db_id, priority, enabled) VALUES
+      (1, 10, 1),
+      (2, 20, 1);
+    INSERT INTO requests (platform, model_id, model_db_id, key_id, input_tokens, output_tokens, latency_ms, ttfb_ms, status, caller, success, created_at) VALUES
+      ('custom', 'mercury-2', 1, 1, 1000, 200, 300, 100, 'success', 'http', 1, datetime('now', '-2 hours')),
+      ('custom', 'relay-fast', 2, 3, 500, 100, 200, 80, 'success', 'http', 1, datetime('now', '-1 hours'));
+  `);
+
+  const customInv = srv.computeLimitsInventory(customDb, {});
+  const incInvProv = customInv.providers.find((p) => p.platform === 'custom:group:inception-labs');
+  const relayInvProv = customInv.providers.find((p) => p.providerLabel === 'MyRelay');
+  assert.ok(incInvProv, 'Expected Inception Labs grouped provider in computeLimitsInventory');
+  assert.equal(incInvProv.activeKeys, 2);
+  assert.equal(incInvProv.providerLabel, 'Inception Labs');
+  assert.equal(incInvProv.apiKeyUrl, 'https://api.inceptionlabs.ai');
+  assert.equal(incInvProv.isCustom, true);
+  assert.ok(relayInvProv, 'Expected MyRelay custom provider in computeLimitsInventory');
+  assert.equal(relayInvProv.activeKeys, 1);
+  assert.equal(relayInvProv.isCustom, true);
+
+  const customTu = srv.computeTokenUsage(customDb, Date.now(), {
+    activeCooldownsByPlatform: new Map(),
+    totalKeysByPlatform: new Map([['custom', 3]]),
+    healthyKeysByPlatform: new Map([['custom', 3]]),
+  });
+  assert.equal(customTu.providers.length, 2, 'Expected tokenUsage.providers split into 2 custom providers');
+  const incTuModel = customTu.models.find((m) => m.modelId === 'mercury-2');
+  const relayTuModel = customTu.models.find((m) => m.modelId === 'relay-fast');
+  assert.equal(incTuModel.scaledRpmLimit, 60, 'mercury-2 scaledRpmLimit must be 30 * 2 = 60');
+  assert.equal(relayTuModel.scaledRpmLimit, 20, 'relay-fast scaledRpmLimit must be 20 * 1 = 20');
+
+  const customAn = srv.computeAnalytics(customDb, { range: '7d', tzOffsetMin: 0 });
+  assert.equal(customAn.byPlatform.length, 2, 'Expected analytics.byPlatform split into 2 custom providers');
+  assert.ok(customAn.byPlatform.some((p) => p.platform === 'custom:group:inception-labs'), 'Expected Inception Labs in byPlatform');
+  assert.ok(customAn.byPlatform.some((p) => p.providerLabel === 'MyRelay'), 'Expected MyRelay in byPlatform');
+  customDb.close();
+  console.log('[OK] Custom provider grouping (inventory, tokenUsage RPM scaling, analytics byPlatform) verified');
+
+  // 7. Provider Directory metadata tests (moondream, novai, groq)
+  const dirDb = new DatabaseSync(':memory:');
+  dirDb.exec(`
+    CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1);
+    CREATE TABLE models (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
+      monthly_token_budget TEXT DEFAULT '', size_label TEXT DEFAULT '',
+      rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
+      context_window INTEGER, supports_tools INTEGER DEFAULT 0, supports_vision INTEGER DEFAULT 0,
+      enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
+    INSERT INTO models (platform, model_id, display_name, enabled) VALUES
+      ('moondream', 'moondream-2', 'Moondream 2', 1),
+      ('novai', 'novai-chat', 'NovAI Chat', 1),
+      ('groq', 'llama-3.1-8b-instant', 'Llama 3.1 8B', 1);
+  `);
+  const dirInv = srv.computeLimitsInventory(dirDb, {});
+  const mdProv = dirInv.providers.find((p) => p.platform === 'moondream');
+  const nvProv = dirInv.providers.find((p) => p.platform === 'novai');
+  const gqProv = dirInv.providers.find((p) => p.platform === 'groq');
+  assert.ok(mdProv.providerHint.includes('$5 shared monthly credits'), `moondream providerHint unexpected: ${mdProv.providerHint}`);
+  assert.ok(mdProv.providerFullLabel.includes('$5 shared monthly credits'), `moondream providerFullLabel unexpected: ${mdProv.providerFullLabel}`);
+  assert.equal(mdProv.apiKeyUrl, 'https://moondream.ai/c/cloud/api-keys');
+  assert.ok(nvProv.providerHint.includes('daily free chat + video quota'), `novai providerHint unexpected: ${nvProv.providerHint}`);
+  assert.equal(nvProv.apiKeyUrl, 'https://aiapi-pro.com');
+  assert.equal(gqProv.apiKeyUrl, 'https://console.groq.com/keys');
+  dirDb.close();
+  console.log('[OK] Provider Directory metadata (moondream, novai, groq) verified');
 
   // Surface Wave 1 assertion failures after running the full suite so all issues are reported in one run
   assert.equal(catalogBadgeStillUnhides, false, 'renderCatalogStatus must NOT call classList.remove(\'hidden\')');
