@@ -738,6 +738,8 @@ try {
         }
         const p = JSON.parse(body || '{}');
         assert.match(p.messages[0].content, /FREE TIER/i, 'Extraction system prompt must be in English');
+        assert.equal(p.max_tokens, undefined, 'Extraction must omit fixed max_tokens so reasoning models do not hit finish_reason=length');
+        assert.equal(p.temperature, undefined, 'Extraction must omit temperature so FreeLLMAPI/provider defaults apply');
         return send(200, {
           model: 'gemini-flash-lite-latest',
           choices: [{ message: { content: JSON.stringify({ proposals: [{ modelId: 'gpt-oss-20b', rpmLimit: 10, rpdLimit: 100, tpmLimit: 8000, tpdLimit: 200000, contextWindow: 131072, supportsTools: true, supportsVision: false, tierFound: 'free', scope: 'per_model', sourceUrl: null, quote: 'gpt-oss-20b | 10 | 100 | 8K | 200K', warning: null }] }) } }],

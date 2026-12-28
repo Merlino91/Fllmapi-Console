@@ -850,8 +850,9 @@ const LIMITS_EXTRACTION_SYSTEM_PROMPT = [
   '- If a value is not explicitly stated in the provided sources, return null for that field.',
   '- Distinguish actual executable RPM from higher burst/public RPM when both appear; prefer executable and note the difference in `warning`.',
   '- Distinguish account-shared daily caps from per-model caps in `scope` ("per_model" | "account_shared" | "unknown").',
-  '- Always include an exact verbatim `quote` and `sourceUrl` from the input sources.',
+  '- Always include a short verbatim `quote` (<= 160 chars) and `sourceUrl` from the input sources.',
   '- If two sources conflict, explain the conflict clearly in `warning`.',
+  '- Skip models not mentioned in the sources unless documenting an explicit paid_only or conflict warning.',
   '- Respond with valid JSON ONLY matching the requested schema.',
 ].join('\n');
 
@@ -871,6 +872,7 @@ async function runLimitsExtractionLlm(unifiedApiKey, model, platform, targetMode
     '--- END SOURCES ---',
   ].join('\n');
 
+  const chosenModel = model || 'auto';
   const res = await fetch(`${FREELLMAPI_ADMIN_URL}/v1/chat/completions`, {
     method: 'POST',
     headers: {
@@ -878,26 +880,36 @@ async function runLimitsExtractionLlm(unifiedApiKey, model, platform, targetMode
       Authorization: `Bearer ${unifiedApiKey}`,
     },
     body: JSON.stringify({
-      model: model || 'auto',
-      temperature: 0,
-      max_tokens: 2048,
+      // Send only { model, messages } so FreeLLMAPI manages max_tokens, reasoning,
+      // and temperature defaults per provider (resolveMaxTokens / platform policies).
+      model: chosenModel,
       messages: [
         { role: 'system', content: LIMITS_EXTRACTION_SYSTEM_PROMPT },
         { role: 'user', content: userPrompt },
       ],
     }),
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(120_000),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    return { ok: false, error: data?.error?.message || `Chat completion HTTP ${res.status}` };
+    const rawMsg = data?.error?.message || `Chat completion HTTP ${res.status}`;
+    const isEmpty = /empty[_ ]completion/i.test(rawMsg);
+    const hint = isEmpty && chosenModel !== 'auto'
+      ? ' (Suggerimento: usa "auto" oppure un modello non-reasoning/veloce per l\'estrazione JSON.)'
+      : '';
+    return { ok: false, error: `${rawMsg}${hint}` };
   }
-  const content = data?.choices?.[0]?.message?.content || '';
+  const choice = data?.choices?.[0];
+  const msg = choice?.message;
+  const content = msg?.content || '';
   const parsed = parseJsonObjectLenient(content);
   if (!parsed || !Array.isArray(parsed.proposals)) {
-    return { ok: false, error: 'Risposta modello non è un JSON valido con campo proposals' };
+    const reason = choice?.finish_reason ? `, finish_reason=${choice.finish_reason}` : '';
+    const reasoningOnly = !String(content).trim() && Boolean(msg?.reasoning_content || msg?.reasoning);
+    const detail = reasoningOnly ? ` (solo reasoning senza JSON${reason})` : reason ? ` (${reason.slice(2)})` : '';
+    return { ok: false, error: `Risposta modello non è un JSON valido con campo proposals${detail}` };
   }
-  return { ok: true, modelUsed: data?.model || model || 'auto', proposals: parsed.proposals };
+  return { ok: true, modelUsed: data?.model || chosenModel, proposals: parsed.proposals };
 }
 
 async function runDecisionVerification(authUser, decisionModel, sourceText, modelRow, proposal) {
