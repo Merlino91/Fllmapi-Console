@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import vm from 'node:vm';
@@ -80,9 +81,76 @@ assert.ok(
 );
 const bareLightContrast = html.match(/(?<!dark:)text-(?:amber|emerald)-[34]00/g);
 assert.equal(bareLightContrast, null, `Unexpected bare dark-only text contrast classes: ${bareLightContrast}`);
+
+// Wave 1 static HTML checks
+assert.ok(!html.includes('py-0.2'), 'py-0.2 must not appear anywhere in public/index.html');
+assert.ok(
+  /<[^>]*\bid="catalog-status-badge"[^>]*\bclass="[^"]*\bhidden\b/.test(html),
+  '#catalog-status-badge must have hidden class',
+);
+const renderCatalogStatusBlock = html.slice(
+  html.indexOf('function renderCatalogStatus'),
+  html.indexOf('function renderCatalogStatus') + 800,
+);
+const catalogBadgeStillUnhides = renderCatalogStatusBlock.includes("classList.remove('hidden')");
+assert.ok(!/\b(?:alert|confirm)\s*\(/.test(html), 'public/index.html must not use alert() or confirm()');
+const toggleThemeBlock = html.slice(
+  html.indexOf('function toggleTheme()'),
+  html.indexOf('function toggleTheme()') + 800,
+);
+assert.ok(toggleThemeBlock.includes('renderLimitsProviders'), 'toggleTheme must call renderLimitsProviders');
+
+const safeHexMatch = html.match(/function safeThemeBrandHex\(hex\)\s*\{[\s\S]*?\n    \}/);
+assert.ok(safeHexMatch, 'Expected safeThemeBrandHex definition in public/index.html');
+const safeHexCtx = { document: { documentElement: { classList: { contains: () => false } } } };
+vm.createContext(safeHexCtx);
+const safeThemeBrandHex = vm.runInContext(`(${safeHexMatch[0]})`, safeHexCtx);
+assert.equal(safeThemeBrandHex('invalid'), '#94a3b8');
+assert.equal(safeThemeBrandHex('red;background:url(x)'), '#94a3b8');
+assert.equal(safeThemeBrandHex(''), '#94a3b8');
+assert.equal(safeThemeBrandHex(null), '#94a3b8');
+assert.equal(safeThemeBrandHex('#10a37f'), '#10a37f');
+
 console.log('[OK] public/index.html inline JS, A11y, colors, TTFB, Pareto frontier, Point 1 & Benchmarks UI verified');
 
 const srv = await import('file:///' + SERVER_PATH.replace(/\\/g, '/'));
+assert.equal(srv.parseBudget, undefined, 'Dead parseBudget must no longer be exported from server.js');
+assert.equal(typeof srv.isSafeExternalHttpUrl, 'function', 'isSafeExternalHttpUrl must be exported from server.js');
+assert.ok(
+  fs.readFileSync(SERVER_PATH, 'utf8').includes("sendJson(error && !snapshot ? 502 : 200, { ...payload, stale, error, connected: dbData.connected, adminStatus: getAdminStatus(authUser) })"),
+  'POST /api/benchmarks/refresh must include adminStatus in its response',
+);
+
+// SSRF URL validation unit tests
+const blockedUrls = [
+  'http://[::ffff:127.0.0.1]/',
+  'http://[::ffff:7f00:1]/',
+  'http://[fd00::1]/',
+  'http://[fe80::1]/',
+  'http://[::]/',
+  'http://100.64.0.1/',
+  'http://localhost/',
+  'http://service.internal/',
+  'http://169.254.169.254/latest/meta-data/',
+];
+for (const u of blockedUrls) {
+  assert.equal(srv.isSafeExternalHttpUrl(u), false, `Expected SSRF URL to be blocked: ${u}`);
+}
+assert.equal(srv.isSafeExternalHttpUrl('https://docs.groq.com/rate-limits'), true);
+console.log('[OK] isSafeExternalHttpUrl SSRF unit tests & export checks verified');
+
+// inferPoolForPlatform & resolveResetSchedule unit tests
+assert.equal(srv.inferPoolForPlatform('gonkabroker', 'any-model'), 'gonkabroker::monthly-free');
+assert.equal(srv.inferPoolForPlatform('nagaai', 'any-model'), 'nagaai::daily-free');
+assert.equal(srv.inferPoolForPlatform('voidai', 'any-model'), 'voidai::daily-credits');
+assert.equal(srv.inferPoolForPlatform('replicavox', 'any-model'), 'replicavox::monthly-characters');
+const emptyMap = new Map();
+const fixedNow = Date.UTC(2026, 11, 26, 12, 0, 0);
+for (const p of ['requesty', 'nagaai', 'navy']) {
+  const sched = srv.resolveResetSchedule(p, `${p}::default`, fixedNow, emptyMap, emptyMap, emptyMap, emptyMap);
+  assert.equal(sched.resetCadence, 'daily_utc', `Expected daily_utc reset schedule for ${p}, got ${sched.resetCadence}`);
+}
+console.log('[OK] inferPoolForPlatform & resolveResetSchedule unit tests verified');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fllmapi-console-test-'));
 
 try {
@@ -95,7 +163,11 @@ try {
       id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
       monthly_token_budget TEXT DEFAULT '', intelligence_rank INTEGER DEFAULT 999, size_label TEXT DEFAULT '',
       rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
-      endpoint_scope TEXT DEFAULT '', overrides_json TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1
+      endpoint_scope TEXT DEFAULT '', enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE model_overrides (
+      platform TEXT NOT NULL, model_id TEXT NOT NULL, overrides_json TEXT NOT NULL,
+      PRIMARY KEY (platform, model_id)
     );
     CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
     CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1, last_checked_at TEXT);
@@ -155,13 +227,16 @@ try {
       ('sambanova', 's1', 'healthy', 1, '2026-11-21 11:57:00'),
       ('google', 'g1', 'healthy', 1, '2026-11-21 11:58:00');
 
-    INSERT INTO models (platform, model_id, display_name, monthly_token_budget, intelligence_rank, size_label, rpm_limit, rpd_limit, tpm_limit, tpd_limit, overrides_json, enabled) VALUES
-      ('groq', 'gpt-oss-20b', 'GPT-OSS 20B', '~6M', 10, 'Medium', 30, 14400, 8000, 200000, '{}', 1),
-      ('cerebras', 'qwen-3-coder', 'Qwen3 Coder', '~30M', 5, 'Frontier', 30, NULL, 60000, 1000000, '{}', 1),
-      ('sambanova', 'llama-3.3-70b', 'Llama 3.3 70B', '~6M', 15, 'Large', 20, NULL, NULL, 200000, '{}', 1),
-      ('sambanova', 'qwen-3-32b', 'Qwen 3 32B', '~6M', 16, 'Medium', 20, NULL, NULL, 200000, '{}', 1),
-      ('google', 'gemini-2.5-flash', 'Gemini 2.5 Flash', '~3M', 12, 'Medium', 10, 20, 250000, NULL, '{}', 1),
-      ('google', 'gemini-3.8-flash', 'Gemini 3.8 Flash', 'free tier - recurring provider quota', 4, 'Large', 5, 20, 250000, NULL, '{"rpdLimit":20}', 1);
+    INSERT INTO models (platform, model_id, display_name, monthly_token_budget, intelligence_rank, size_label, rpm_limit, rpd_limit, tpm_limit, tpd_limit, enabled) VALUES
+      ('groq', 'gpt-oss-20b', 'GPT-OSS 20B', '~6M', 10, 'Medium', 30, 14400, 8000, 200000, 1),
+      ('cerebras', 'qwen-3-coder', 'Qwen3 Coder', '~30M', 5, 'Frontier', 30, NULL, 60000, 1000000, 1),
+      ('sambanova', 'llama-3.3-70b', 'Llama 3.3 70B', '~6M', 15, 'Large', 20, NULL, NULL, 200000, 1),
+      ('sambanova', 'qwen-3-32b', 'Qwen 3 32B', '~6M', 16, 'Medium', 20, NULL, NULL, 200000, 1),
+      ('google', 'gemini-2.5-flash', 'Gemini 2.5 Flash', '~3M', 12, 'Medium', 10, 20, 250000, NULL, 1),
+      ('google', 'gemini-3.8-flash', 'Gemini 3.8 Flash', 'free tier - recurring provider quota', 4, 'Large', 5, 20, 250000, NULL, 1);
+
+    INSERT INTO model_overrides (platform, model_id, overrides_json) VALUES
+      ('google', 'gemini-3.8-flash', '{"rpdLimit":20}');
 
     INSERT INTO fallback_config (model_db_id, priority, enabled)
       SELECT id, id * 10, CASE WHEN model_id = 'qwen-3-32b' THEN 0 ELSE 1 END FROM models;
@@ -215,6 +290,11 @@ try {
   assert.equal(sambaModel.avgLatencyMs, null);
   assert.equal(sambaModel.avgTtfbMs, null);
 
+  // Verify computeTokenUsage reads real model_overrides table
+  const gem38 = tu.models.find((m) => m.modelId === 'gemini-3.8-flash');
+  assert.deepEqual(gem38.overrideFields, ['rpdLimit'], 'Expected overrideFields from model_overrides table');
+  assert.equal(gem38.isUserOverriddenLimit, true, 'Expected isUserOverriddenLimit === true from model_overrides');
+
   // Verify computeAnalytics excludes errors from avgLatencyMs and avgTtfbMs!
   const an = srv.computeAnalytics(db, { range: '7d', tzOffsetMin: 0 });
   const expectedOkLat = Math.round((28420 + 620 + 310 + 800) / 4);
@@ -227,6 +307,21 @@ try {
   const anGroq = an.byPlatform.find((p) => p.platform === 'groq');
   assert.equal(anGroq.avgLatencyMs, Math.round((28420 + 620) / 2));
   assert.equal(anGroq.avgTtfbMs, Math.round((180 + 310) / 2));
+
+  // Verify computeAnalytics handles status = 'canceled'
+  const cancelDb = new DatabaseSync(':memory:');
+  cancelDb.exec(`
+    CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, ttfb_ms INTEGER, status TEXT, created_at TEXT);
+    INSERT INTO requests (platform, model_id, input_tokens, output_tokens, latency_ms, ttfb_ms, status, created_at) VALUES
+      ('groq', 'm1', 100, 50, 200, 100, 'success', datetime('now', '-10 minutes')),
+      ('groq', 'm1', 100, 50, 300, 150, 'success', datetime('now', '-5 minutes')),
+      ('groq', 'm1', 0, 0, 50, 50, 'canceled', datetime('now', '-2 minutes'));
+  `);
+  const cancelAn = srv.computeAnalytics(cancelDb, { range: '24h', tzOffsetMin: 0 });
+  cancelDb.close();
+  assert.equal(cancelAn.summary.failureCount, 0, 'canceled row must be excluded from failureCount');
+  assert.equal(cancelAn.byPlatform[0].failureCount, 0, 'canceled row must be excluded from byPlatform failureCount');
+  const cancelSuccessRateBug = cancelAn.summary.successRate !== 100;
 
   // Grammatical normalization + dynamic vendor lookup + anti-collision tests
   const mockSnap = srv.buildBenchmarksSnapshot({
@@ -416,7 +511,7 @@ try {
       monthly_token_budget TEXT DEFAULT '', size_label TEXT DEFAULT '',
       rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
       context_window INTEGER, supports_tools INTEGER DEFAULT 0, supports_vision INTEGER DEFAULT 0,
-      overrides_json TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1
+      enabled INTEGER DEFAULT 1
     );
     CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
     CREATE TABLE catalog_model_tombstones (kind TEXT DEFAULT 'chat', platform TEXT, model_id TEXT, source TEXT);
@@ -509,10 +604,10 @@ try {
   const invDb = new DatabaseSync(':memory:');
   invDb.exec(`
     CREATE TABLE api_keys (id INTEGER PRIMARY KEY, platform TEXT, enabled INTEGER);
-    CREATE TABLE models (id INTEGER PRIMARY KEY, platform TEXT, model_id TEXT, display_name TEXT, size_label TEXT, monthly_token_budget TEXT, rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER, context_window INTEGER, supports_tools INTEGER, supports_vision INTEGER, overrides_json TEXT, enabled INTEGER);
-    CREATE TABLE model_overrides (platform TEXT, model_id TEXT, overrides_json TEXT);
+    CREATE TABLE models (id INTEGER PRIMARY KEY, platform TEXT, model_id TEXT, display_name TEXT, size_label TEXT, monthly_token_budget TEXT, rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER, context_window INTEGER, supports_tools INTEGER, supports_vision INTEGER, enabled INTEGER);
+    CREATE TABLE model_overrides (platform TEXT NOT NULL, model_id TEXT NOT NULL, overrides_json TEXT NOT NULL, PRIMARY KEY (platform, model_id));
     INSERT INTO api_keys VALUES (1, 'google', 1);
-    INSERT INTO models VALUES (10, 'google', 'gemini-3.1-flash-lite', 'Gemini 3.1 Flash-Lite', 'Large', 'Free tier dev note', 15, 500, 250000, NULL, 1048576, 1, 1, '{}', 1);
+    INSERT INTO models VALUES (10, 'google', 'gemini-3.1-flash-lite', 'Gemini 3.1 Flash-Lite', 'Large', 'Free tier dev note', 15, 500, 250000, NULL, 1048576, 1, 1, 1);
     INSERT INTO model_overrides VALUES ('google', 'gemini-3.1-flash-lite', '{"rpdLimit":500,"catalogDefaults":{"rpdLimit":1000}}');
   `);
   const inv = srv.computeLimitsInventory(invDb, { google: { url: 'https://ai.google.dev/gemini-api/docs/rate-limits.md', updatedAt: '2026-12-28T00:00:00Z' } });
@@ -537,7 +632,11 @@ try {
       id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
       monthly_token_budget TEXT DEFAULT '', intelligence_rank INTEGER DEFAULT 999, size_label TEXT DEFAULT '',
       rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
-      endpoint_scope TEXT DEFAULT '', overrides_json TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1
+      endpoint_scope TEXT DEFAULT '', enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE model_overrides (
+      platform TEXT NOT NULL, model_id TEXT NOT NULL, overrides_json TEXT NOT NULL,
+      PRIMARY KEY (platform, model_id)
     );
     CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
     CREATE TABLE api_keys (
@@ -644,12 +743,89 @@ try {
 
   try {
     const base = `http://127.0.0.1:${testPort}`;
+
+    // Basic public/error HTTP routes
+    const healthRes = await fetch(`${base}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const rootRes = await fetch(`${base}/`);
+    assert.equal(rootRes.status, 200);
+    assert.match(rootRes.headers.get('content-type') || '', /text\/html/i);
+
+    // Malformed Host header -> 400 without crashing server
+    const malformedHostStatus = await new Promise((resolve, reject) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port: testPort });
+      let raw = '';
+      sock.on('connect', () => {
+        sock.write('GET /api/health HTTP/1.1\r\nHost: bad host:with space\r\nConnection: close\r\n\r\n');
+      });
+      sock.on('data', (chunk) => { raw += chunk.toString('utf8'); });
+      sock.on('end', () => {
+        const m = raw.match(/^HTTP\/1\.[01]\s+(\d{3})/);
+        resolve(m ? Number(m[1]) : 0);
+      });
+      sock.on('error', reject);
+    });
+    assert.equal(malformedHostStatus, 400, 'Malformed Host header must return 400');
+    const healthAfterBadHost = await fetch(`${base}/api/health`);
+    assert.equal(healthAfterBadHost.status, 200, 'Server must stay alive after malformed Host header');
+
+    // /api/auth/me unauthenticated & tampered token
+    const meUnauth = await fetch(`${base}/api/auth/me`);
+    const meUnauthJson = await meUnauth.json();
+    assert.equal(meUnauthJson.authenticated, false);
+    const meTampered = await fetch(`${base}/api/auth/me`, {
+      headers: { Authorization: 'Bearer tampered.token.value' },
+    });
+    const meTamperedJson = await meTampered.json();
+    assert.equal(meTamperedJson.authenticated, false);
+    const authMeUnauthStatus = meUnauth.status;
+    const authMeTamperedStatus = meTampered.status;
+
     const loginRes = await fetch(`${base}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: 'admin@test.local', password: 'test-password-123' }),
     });
     const { token } = await loginRes.json();
+
+    const meAuth = await fetch(`${base}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(meAuth.status, 200);
+    assert.equal((await meAuth.json()).authenticated, true);
+
+    const notFoundRes = await fetch(`${base}/nonexistent-route`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(notFoundRes.status, 404);
+
+    // GET /api/config & POST /api/config clamping
+    const cfgGet = await fetch(`${base}/api/config`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(cfgGet.status, 200);
+    const cfgPost = await fetch(`${base}/api/config`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxWaitSeconds: 999, maxInPlaceWaits: 99 }),
+    });
+    assert.equal(cfgPost.status, 200);
+    const cfgPostJson = await cfgPost.json();
+    assert.equal(cfgPostJson.config.maxWaitSeconds, 60, 'maxWaitSeconds must clamp to 60');
+    assert.equal(cfgPostJson.config.maxInPlaceWaits, 10, 'maxInPlaceWaits must clamp to 10');
+
+    // POST /api/admin/limits/propose warning when REST Admin is disconnected
+    const discPropRes = await fetch(`${base}/api/admin/limits/propose`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'groq', pastedText: 'gpt-oss-20b | 10 | 100 | 8K | 200K' }),
+    });
+    assert.equal(discPropRes.status, 200);
+    const discPropJson = await discPropRes.json();
+    assert.ok(
+      Array.isArray(discPropJson.warnings) && discPropJson.warnings.some((w) => /REST Admin non connessa/i.test(w)),
+      'POST /api/admin/limits/propose must emit warning when REST Admin is disconnected',
+    );
 
     const dbRes7d = await fetch(`${base}/api/database?range=7d&tzOffset=60`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -675,7 +851,23 @@ try {
     assert.equal(benchJson.models.find((m) => m.modelId === 'gpt-oss-20b').avgLatencyMs, 420);
     assert.equal(benchJson.models.find((m) => m.modelId === 'gpt-oss-20b').avgTtfbMs, 180);
     assert.equal(benchJson.models.find((m) => m.modelId === 'gemini-2.5-flash').avgTtfbMs, 260);
-    console.log('[OK] End-to-end HTTP /api/database and /api/benchmarks verified');
+
+    // Invalid password -> 401 and rate-limit -> 429 after 10 failures (isolated IP & email at end)
+    for (let i = 1; i <= 10; i++) {
+      const failRes = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.77' },
+        body: JSON.stringify({ email: 'rl-test@test.local', password: 'wrong-password' }),
+      });
+      assert.equal(failRes.status, 401, `Attempt ${i} with invalid password should return 401`);
+    }
+    const rlRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.77' },
+      body: JSON.stringify({ email: 'rl-test@test.local', password: 'wrong-password' }),
+    });
+    assert.equal(rlRes.status, 429, '11th failed login attempt must return 429');
+    console.log('[OK] End-to-end HTTP routes, config clamping, malformed Host, login rate-limit, /api/database and /api/benchmarks verified');
   } finally {
     await new Promise((resolve) => {
       child.once('exit', resolve);
@@ -698,7 +890,11 @@ try {
       id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
       monthly_token_budget TEXT DEFAULT '', intelligence_rank INTEGER DEFAULT 999, size_label TEXT DEFAULT '',
       rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
-      endpoint_scope TEXT DEFAULT '', overrides_json TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1
+      endpoint_scope TEXT DEFAULT '', enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE model_overrides (
+      platform TEXT NOT NULL, model_id TEXT NOT NULL, overrides_json TEXT NOT NULL,
+      PRIMARY KEY (platform, model_id)
     );
     CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
     CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1, last_checked_at TEXT);
@@ -785,6 +981,13 @@ try {
       if (req.method === 'POST' && req.url === '/api/decisions/try') {
         const p = JSON.parse(body || '{}');
         assert.ok(p.question && p.options.includes('solid_free_tier'));
+        assert.ok(typeof p.state === 'string', 'Decision payload must include state string');
+        assert.match(p.state, /"rpmLimit":10/, 'Decision state must contain proposed rpmLimit');
+        assert.match(p.state, /"rpdLimit":100/, 'Decision state must contain proposed rpdLimit');
+        assert.match(p.state, /"tpmLimit":8000/, 'Decision state must contain proposed tpmLimit');
+        assert.match(p.state, /"tpdLimit":200000/, 'Decision state must contain proposed tpdLimit');
+        assert.match(p.state, /"supportsTools":true/, 'Decision state must contain proposed supportsTools');
+        assert.match(p.state, /"supportsVision":false/, 'Decision state must contain proposed supportsVision');
         return send(200, { model: 'gemini-decision-1', answers: { answer: { choice: 'solid_free_tier', confidence: 0.91 } } });
       }
       if (req.method === 'POST' && req.url === '/api/models/1/test') {
@@ -914,6 +1117,11 @@ try {
     await new Promise((resolve) => { bridgeChild.once('exit', resolve); bridgeChild.kill(); setTimeout(resolve, 1000); });
     await new Promise((resolve) => mockAdminSrv.close(resolve));
   }
+
+  // Surface Wave 1 assertion failures after running the full suite so all issues are reported in one run
+  assert.equal(catalogBadgeStillUnhides, false, 'renderCatalogStatus must NOT call classList.remove(\'hidden\')');
+  assert.equal(cancelSuccessRateBug, false, 'computeAnalytics successRate must NOT be lowered by status=\'canceled\' rows');
+  console.log('[OK] All regression assertions (catalogBadge, canceled successRate, Decision payload, model_overrides, SSRF) verified');
 } catch (err) {
   console.error('[FAIL]', err);
   process.exitCode = 1;

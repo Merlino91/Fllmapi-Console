@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import dns from 'node:dns';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -21,8 +23,61 @@ const MASTER_PASSWORD = process.env.CONSOLE_PASSWORD || null;
 const FREELLMAPI_ADMIN_URL = (process.env.FREELLMAPI_ADMIN_URL || process.env.FREELLMAPI_URL || '').trim().replace(/\/+$/, '');
 
 // Server-side-only FreeLLMAPI dashboard session tokens (keyed by Console session sid; never sent to browser)
+const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const ADMIN_MAP_MAX_ENTRIES = 200;
 const adminSessions = new Map();
 const adminLastError = new Map();
+
+function pruneAdminMaps(now = Date.now()) {
+  for (const [k, v] of adminSessions) {
+    if (!v?.createdAt || (now - v.createdAt) > ADMIN_SESSION_TTL_MS) {
+      adminSessions.delete(k);
+    }
+  }
+  while (adminSessions.size > ADMIN_MAP_MAX_ENTRIES) {
+    const oldestKey = adminSessions.keys().next().value;
+    if (oldestKey === undefined) break;
+    adminSessions.delete(oldestKey);
+  }
+  for (const [k, v] of adminLastError) {
+    const at = typeof v === 'object' && v !== null ? v.at : 0;
+    if (!at || (now - at) > ADMIN_SESSION_TTL_MS) {
+      adminLastError.delete(k);
+    }
+  }
+  while (adminLastError.size > ADMIN_MAP_MAX_ENTRIES) {
+    const oldestKey = adminLastError.keys().next().value;
+    if (oldestKey === undefined) break;
+    adminLastError.delete(oldestKey);
+  }
+}
+
+function setAdminSession(sid, entry) {
+  if (!sid) return;
+  pruneAdminMaps();
+  adminSessions.delete(sid);
+  adminSessions.set(sid, { ...entry, createdAt: entry?.createdAt || Date.now() });
+  adminLastError.delete(sid);
+}
+
+function setAdminLastError(sid, message) {
+  if (!sid) return;
+  pruneAdminMaps();
+  adminLastError.delete(sid);
+  adminLastError.set(sid, { message: String(message || ''), at: Date.now() });
+}
+
+function getAdminLastErrorMessage(sid) {
+  if (!sid) return null;
+  const v = adminLastError.get(sid);
+  if (!v) return null;
+  if (typeof v === 'string') return v;
+  if ((Date.now() - (v.at || 0)) > ADMIN_SESSION_TTL_MS) {
+    adminLastError.delete(sid);
+    return null;
+  }
+  return v.message || null;
+}
 
 function getAdminStatus(authUser) {
   if (!FREELLMAPI_ADMIN_URL) {
@@ -30,9 +85,13 @@ function getAdminStatus(authUser) {
   }
   const sid = authUser?.sid;
   if (sid && adminSessions.has(sid)) {
-    return { urlConfigured: true, connected: true, reason: null };
+    const entry = adminSessions.get(sid);
+    if (entry?.createdAt && (Date.now() - entry.createdAt) <= ADMIN_SESSION_TTL_MS) {
+      return { urlConfigured: true, connected: true, reason: null };
+    }
+    adminSessions.delete(sid);
   }
-  const lastErr = sid ? adminLastError.get(sid) : null;
+  const lastErr = sid ? getAdminLastErrorMessage(sid) : null;
   return {
     urlConfigured: true,
     connected: false,
@@ -109,7 +168,7 @@ async function adminFetch(authUser, method, apiPath, body = null, timeoutMs = 15
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
       adminSessions.delete(sid);
-      adminLastError.set(sid, 'Sessione FreeLLMAPI scaduta. Rifai login.');
+      setAdminLastError(sid, 'Sessione FreeLLMAPI scaduta. Rifai login.');
       return { ok: false, status: 401, adminSessionExpired: true, error: 'Sessione FreeLLMAPI scaduta. Rifai login.' };
     }
     if (!res.ok) {
@@ -141,6 +200,14 @@ function clampConfigNumber(raw, fallback, min, max) {
   return Math.min(Math.max(Math.round(num), min), max);
 }
 
+function writeFileAtomicSync(filePath, content) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, content, 'utf-8');
+  fs.renameSync(tmpPath, filePath);
+}
+
 // Ensure default fallback-config.json and patch/fallback-loop.js exist in config dir
 function ensureConfig() {
   const dir = path.dirname(CONFIG_PATH);
@@ -150,7 +217,7 @@ function ensureConfig() {
 
   try {
     if (!fs.existsSync(CONFIG_PATH)) {
-      fs.writeFileSync(CONFIG_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf-8');
+      writeFileAtomicSync(CONFIG_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2));
     }
   } catch {}
 
@@ -252,7 +319,12 @@ function getDbInstance() {
     return null;
   }
   try {
-    return new Database(activePath, { readOnly: true, readonly: true });
+    const db = new Database(activePath, { readOnly: true, readonly: true });
+    try {
+      if (typeof db.exec === 'function') db.exec('PRAGMA busy_timeout = 3000;');
+      else if (typeof db.pragma === 'function') db.pragma('busy_timeout = 3000');
+    } catch {}
+    return db;
   } catch (err) {
     console.error('[Console DB] Errore apertura database SQLite (' + activePath + '):', err.message);
     return null;
@@ -286,13 +358,21 @@ function createSessionToken(email, sid = null) {
   return `${payload}.${sig}`;
 }
 
+function timingSafeEqualStrings(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function verifySessionToken(token) {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
   const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
-  if (sig !== expectedSig) return null;
+  if (!timingSafeEqualStrings(sig, expectedSig)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
     if (Date.now() > data.exp) return null;
@@ -307,12 +387,114 @@ function getAuthUser(req) {
   if (authHeader && authHeader.startsWith('Bearer ')) {
     return verifySessionToken(authHeader.slice(7).trim());
   }
-  const cookieHeader = req.headers['cookie'];
-  if (cookieHeader) {
-    const match = cookieHeader.match(/fllm_console_session=([^;]+)/);
-    if (match) return verifySessionToken(decodeURIComponent(match[1]));
-  }
   return null;
+}
+
+// Login failure rate-limiter (per IP / per email): 10 failed attempts / 15 min window
+const LOGIN_RL_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_RL_MAX_FAILURES = 10;
+const LOGIN_RL_MAX_KEYS = 500;
+const loginFailures = new Map();
+
+function pruneLoginFailures(now = Date.now()) {
+  if (loginFailures.size <= LOGIN_RL_MAX_KEYS) return;
+  for (const [k, v] of loginFailures) {
+    if (!v || (now - v.firstAt) > LOGIN_RL_WINDOW_MS) {
+      loginFailures.delete(k);
+    }
+  }
+  while (loginFailures.size > LOGIN_RL_MAX_KEYS) {
+    const oldestKey = loginFailures.keys().next().value;
+    if (oldestKey === undefined) break;
+    loginFailures.delete(oldestKey);
+  }
+}
+
+function getClientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function checkLoginRateLimit(keys, now = Date.now()) {
+  let maxRetrySec = 0;
+  for (const key of keys) {
+    const entry = loginFailures.get(key);
+    if (!entry) continue;
+    if ((now - entry.firstAt) > LOGIN_RL_WINDOW_MS) {
+      loginFailures.delete(key);
+      continue;
+    }
+    if (entry.count >= LOGIN_RL_MAX_FAILURES) {
+      const retrySec = Math.max(1, Math.ceil((LOGIN_RL_WINDOW_MS - (now - entry.firstAt)) / 1000));
+      if (retrySec > maxRetrySec) maxRetrySec = retrySec;
+    }
+  }
+  return maxRetrySec > 0 ? { limited: true, retryAfterSec: maxRetrySec } : { limited: false, retryAfterSec: 0 };
+}
+
+function recordLoginFailure(keys, now = Date.now()) {
+  pruneLoginFailures(now);
+  for (const key of keys) {
+    const entry = loginFailures.get(key);
+    if (!entry || (now - entry.firstAt) > LOGIN_RL_WINDOW_MS) {
+      loginFailures.set(key, { count: 1, firstAt: now });
+    } else {
+      entry.count += 1;
+    }
+  }
+}
+
+function clearLoginFailures(keys) {
+  for (const key of keys) loginFailures.delete(key);
+}
+
+function readJsonBody(req, { maxBytes = 64_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        const err = new Error('Payload troppo grande');
+        err.statusCode = 413;
+        req.resume();
+        reject(err);
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw.trim()) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch (e) {
+        const err = new Error('JSON non valido');
+        err.statusCode = 400;
+        err.details = e.message;
+        reject(err);
+      }
+    });
+    req.on('error', (e) => {
+      if (settled) return;
+      settled = true;
+      const err = new Error(e?.message || 'Errore lettura richiesta');
+      err.statusCode = 400;
+      reject(err);
+    });
+  });
 }
 
 // ── Token Budget, Quota Pools & Refresh Schedule Helpers (FreeLLMAPI-compatible) ──
@@ -326,7 +508,7 @@ const PER_MODEL_BUDGET_PLATFORMS = new Set([
 const UTC_DAILY_PLATFORMS = new Set([
   'cloudflare', 'openrouter', 'anyapi', 'modelscope', 'zro', 'novai', 'apinex',
   'freeinference', 'septor', 'clod', 'blaze', 'lucidity', 'airforce', 'radeon',
-  'kenari', 'kiosapi', 'tanod', 'longcat', 'volcengine',
+  'kenari', 'kiosapi', 'tanod', 'longcat', 'volcengine', 'requesty', 'nagaai', 'navy',
 ]);
 
 const ROLLING_24H_PLATFORMS = new Set([
@@ -370,11 +552,6 @@ function parseBudgetParts(s) {
   return { tokens, perDay };
 }
 
-function parseBudget(s) {
-  const { tokens, perDay } = parseBudgetParts(s);
-  return perDay ? tokens * 30 : tokens;
-}
-
 function effectiveMonthlyBudget(m, daysInMonth = 30) {
   if (m.tpd_limit != null && m.tpd_limit > 0) return Number(m.tpd_limit) * daysInMonth;
   const { tokens, perDay } = parseBudgetParts(m.monthly_token_budget ?? '');
@@ -387,17 +564,6 @@ function effectiveDailyBudget(m) {
   if (m.tpd_limit != null && m.tpd_limit > 0) return Number(m.tpd_limit);
   const { tokens, perDay } = parseBudgetParts(m.monthly_token_budget ?? '');
   return perDay ? tokens : 0;
-}
-
-function parseOverriddenFields(raw) {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
-    return Object.keys(parsed).filter((k) => k !== 'catalogDefaults');
-  } catch {
-    return [];
-  }
 }
 
 function parseOverrideDetails(raw) {
@@ -428,9 +594,53 @@ function getProviderSources() {
 }
 
 function saveProviderSources(sources) {
-  const dir = path.dirname(PROVIDER_SOURCES_PATH);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(PROVIDER_SOURCES_PATH, JSON.stringify(sources, null, 2), 'utf-8');
+  writeFileAtomicSync(PROVIDER_SOURCES_PATH, JSON.stringify(sources, null, 2));
+}
+
+function isBlockedIpv4(ip) {
+  const parts = ip.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a >= 224) return true; // multicast & reserved 224.0.0.0/4+
+  return false;
+}
+
+function isBlockedIpv6(rawIp) {
+  const ip = String(rawIp || '').toLowerCase().split('%')[0];
+  if (!ip) return true;
+  if (ip === '::' || ip === '::1') return true;
+  // IPv4-mapped IPv6 dotted-quad form: ::ffff:a.b.c.d
+  const v4Dotted = ip.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (v4Dotted) return isBlockedIpv4(v4Dotted[1]);
+  // IPv4-mapped IPv6 hex form: ::ffff:7f00:1 (or 0:0:0:0:0:ffff:xxxx:xxxx)
+  const v4Hex = ip.match(/^(?:(?:0*:)+|::)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (v4Hex) {
+    const hi = parseInt(v4Hex[1], 16);
+    const lo = parseInt(v4Hex[2], 16);
+    const v4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+    return isBlockedIpv4(v4);
+  }
+  const firstHextet = ip.split(':')[0];
+  const first = firstHextet ? parseInt(firstHextet, 16) : 0;
+  if (Number.isFinite(first)) {
+    if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((first & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  }
+  return false;
+}
+
+function isBlockedIp(addr) {
+  const ip = String(addr || '').replace(/^\[|\]$/g, '').trim();
+  const ver = net.isIP(ip);
+  if (ver === 4) return isBlockedIpv4(ip);
+  if (ver === 6) return isBlockedIpv6(ip);
+  return true;
 }
 
 function isSafeExternalHttpUrl(rawUrl) {
@@ -438,10 +648,40 @@ function isSafeExternalHttpUrl(rawUrl) {
   let u;
   try { u = new URL(rawUrl.trim()); } catch { return false; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  const host = u.hostname.toLowerCase();
-  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '[::1]') return false;
-  if (/^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)) return false;
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return false;
+  }
+  if (net.isIP(host)) return !isBlockedIp(host);
   return true;
+}
+
+async function assertSafeExternalUrl(rawUrl) {
+  if (!isSafeExternalHttpUrl(rawUrl)) {
+    throw new Error('URL non valido o non consentito');
+  }
+  const u = new URL(rawUrl.trim());
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(host)) {
+    if (isBlockedIp(host)) throw new Error('Indirizzo IP non consentito');
+    return u;
+  }
+  let records;
+  try {
+    records = await dns.promises.lookup(host, { all: true });
+  } catch {
+    throw new Error('Impossibile risolvere l\'host richiesto');
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error('Host senza record DNS validi');
+  }
+  for (const rec of records) {
+    if (!rec?.address || isBlockedIp(rec.address)) {
+      throw new Error('Indirizzo di destinazione bloccato');
+    }
+  }
+  return u;
 }
 
 const EDITABLE_LIMIT_FIELDS = new Set([
@@ -703,43 +943,125 @@ function stripHtmlToText(html) {
     .trim();
 }
 
+async function readResponseTextCapped(res, maxBytes = 1_500_000) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const ab = await res.arrayBuffer();
+    const buf = Buffer.from(ab);
+    return buf.subarray(0, Math.min(buf.length, maxBytes)).toString('utf8');
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      const remaining = maxBytes - total;
+      if (remaining <= 0) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      if (buf.length > remaining) {
+        chunks.push(buf.subarray(0, remaining));
+        total += remaining;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(buf);
+      total += buf.length;
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function fetchExternalWithSafeRedirects(rawUrl, { timeoutMs = 10_000, headers = {}, maxRedirects = 3 } = {}) {
+  let currentUrl = rawUrl;
+  const deadline = Date.now() + timeoutMs;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await assertSafeExternalUrl(currentUrl);
+    const remainingMs = Math.max(1000, deadline - Date.now());
+    const res = await fetch(currentUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(remainingMs),
+      headers,
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc || hop === maxRedirects) {
+        throw new Error('Troppi redirect o Location mancante');
+      }
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+    return { res, finalUrl: currentUrl };
+  }
+  throw new Error('Troppi redirect');
+}
+
+function sanitizeUrlForJina(rawUrl) {
+  const u = new URL(rawUrl);
+  u.username = '';
+  u.password = '';
+  const sensitiveParams = ['key', 'token', 'api_key', 'apikey', 'secret'];
+  for (const param of sensitiveParams) {
+    for (const k of Array.from(u.searchParams.keys())) {
+      if (k.toLowerCase() === param) u.searchParams.delete(k);
+    }
+  }
+  return u.toString();
+}
+
 async function smartFetchDocText(rawUrl) {
   if (!isSafeExternalHttpUrl(rawUrl)) {
     return { ok: false, error: 'URL non valido o non consentito', text: '', sourceUrl: rawUrl };
   }
   const cleanUrl = rawUrl.trim();
+  let parsedBase;
+  try {
+    parsedBase = await assertSafeExternalUrl(cleanUrl);
+  } catch (err) {
+    return { ok: false, error: err?.message || 'URL non valido o non consentito', text: '', sourceUrl: cleanUrl };
+  }
   const candidates = [cleanUrl];
-  if (!/\.(?:md|txt|json)(?:[?#]|$)/i.test(cleanUrl)) {
+  if (!/\.(?:md|txt|json)(?:[?#]|$)/i.test(cleanUrl) && parsedBase.pathname && parsedBase.pathname !== '/') {
     const noQuery = cleanUrl.split('#')[0].split('?')[0].replace(/\/+$/, '');
     candidates.unshift(`${noQuery}.md`);
   }
   for (const candidate of candidates) {
     try {
-      const res = await fetch(candidate, {
-        signal: AbortSignal.timeout(10_000),
+      const { res, finalUrl } = await fetchExternalWithSafeRedirects(candidate, {
+        timeoutMs: 10_000,
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FLLMAPIConsole/1.0)' },
+        maxRedirects: 3,
       });
       if (!res.ok) continue;
       const ct = String(res.headers.get('content-type') || '').toLowerCase();
-      const raw = await res.text();
-      if (ct.includes('markdown') || ct.includes('text/plain') || candidate.endsWith('.md') || candidate.endsWith('.txt')) {
+      const raw = await readResponseTextCapped(res, 1_500_000);
+      if (ct.includes('markdown') || ct.includes('text/plain') || finalUrl.endsWith('.md') || finalUrl.endsWith('.txt')) {
         if (raw.trim().length >= 200) {
-          return { ok: true, text: raw.slice(0, 28_000), sourceUrl: candidate, method: 'direct_md' };
+          return { ok: true, text: raw.slice(0, 28_000), sourceUrl: finalUrl, method: 'direct_md' };
         }
       } else {
         const plain = stripHtmlToText(raw);
         if (plain.length >= 400 && /(rpm|rpd|tpm|tpd|rate limit|requests per|tokens per|context)/i.test(plain)) {
-          return { ok: true, text: plain.slice(0, 28_000), sourceUrl: candidate, method: 'direct_html' };
+          return { ok: true, text: plain.slice(0, 28_000), sourceUrl: finalUrl, method: 'direct_html' };
         }
       }
     } catch {}
   }
-  // Fallback: r.jina.ai reader
+  // Fallback: r.jina.ai reader (credentials & sensitive query params stripped)
   try {
-    const jinaUrl = `https://r.jina.ai/${cleanUrl}`;
-    const res = await fetch(jinaUrl, { signal: AbortSignal.timeout(12_000) });
+    const safeForJina = sanitizeUrlForJina(cleanUrl);
+    const jinaUrl = `https://r.jina.ai/${safeForJina}`;
+    const { res } = await fetchExternalWithSafeRedirects(jinaUrl, {
+      timeoutMs: 12_000,
+      maxRedirects: 3,
+    });
     if (res.ok) {
-      const raw = await res.text();
+      const raw = await readResponseTextCapped(res, 1_500_000);
       if (raw.trim().length >= 200 && /(rpm|rpd|tpm|tpd|rate limit|requests per|tokens per|context)/i.test(raw)) {
         return { ok: true, text: raw.slice(0, 28_000), sourceUrl: cleanUrl, method: 'jina_ai' };
       }
@@ -913,14 +1235,15 @@ async function runLimitsExtractionLlm(unifiedApiKey, model, platform, targetMode
 }
 
 async function runDecisionVerification(authUser, decisionModel, sourceText, modelRow, proposal) {
+  const p = proposal?.proposed || proposal || {};
   const proposedSummary = {
-    rpmLimit: proposal.rpmLimit,
-    rpdLimit: proposal.rpdLimit,
-    tpmLimit: proposal.tpmLimit,
-    tpdLimit: proposal.tpdLimit,
-    contextWindow: proposal.contextWindow,
-    supportsTools: proposal.supportsTools,
-    supportsVision: proposal.supportsVision,
+    rpmLimit: p.rpmLimit ?? null,
+    rpdLimit: p.rpdLimit ?? null,
+    tpmLimit: p.tpmLimit ?? null,
+    tpdLimit: p.tpdLimit ?? null,
+    contextWindow: p.contextWindow ?? null,
+    supportsTools: p.supportsTools ?? null,
+    supportsVision: p.supportsVision ?? null,
     tierFound: proposal.tierFound,
     scope: proposal.scope,
     quote: proposal.quote,
@@ -948,7 +1271,12 @@ async function runDecisionVerification(authUser, decisionModel, sourceText, mode
     options: ['solid_free_tier', 'ambiguous_or_conflicting', 'wrong_tier_or_unverified'],
   };
   const r = await adminFetch(authUser, 'POST', '/api/decisions/try', body, 20_000);
-  if (!r.ok) return null;
+  if (!r.ok) {
+    return {
+      error: r.error || `Errore verifica Decision (HTTP ${r.status || 'unknown'})`,
+      adminSessionExpired: Boolean(r.adminSessionExpired),
+    };
+  }
   const ans = r.data?.answers?.answer || {};
   return {
     choice: ans.choice || null,
@@ -1045,7 +1373,13 @@ const SHARED_PLATFORM_POOLS = {
   airforce: () => 'airforce::daily-free',
   dreamprompting: () => 'dreamprompting::daily-free',
   waterfall: () => 'waterfall::community-free',
-  logfare: () => 'logfare::fair-use',
+  replicavox: () => 'replicavox::monthly-characters',
+  voidai: () => 'voidai::daily-credits',
+  meganova: (id) => `meganova::${id || 'unknown'}`,
+  munito: (id) => `munito::${id || 'unknown'}`,
+  pinecone: (id) => `pinecone::${id || 'unknown'}`,
+  gonkabroker: () => 'gonkabroker::monthly-free',
+  nagaai: () => 'nagaai::daily-free',
   bai: () => 'bai::promo',
   radeon: () => 'radeon::daily-free',
   sambanova: () => 'sambanova::shared',
@@ -1234,6 +1568,16 @@ function computeTokenUsage(db, now, context = {}) {
 
   const modelCols = getTableColumns(db, 'models');
   if (!modelCols.has('platform') || !modelCols.has('model_id')) return empty;
+
+  const overrideByKey = new Map();
+  try {
+    const moCols = getTableColumns(db, 'model_overrides');
+    if (moCols.has('platform') && moCols.has('model_id') && moCols.has('overrides_json')) {
+      for (const r of db.prepare('SELECT platform, model_id, overrides_json FROM model_overrides').all()) {
+        overrideByKey.set(`${r.platform}\0${r.model_id}`, r.overrides_json);
+      }
+    }
+  } catch {}
 
   const selDisplay = modelCols.has('display_name') ? 'm.display_name' : 'm.model_id AS display_name';
   const selBudget = modelCols.has('monthly_token_budget') ? 'm.monthly_token_budget' : "'' AS monthly_token_budget";
@@ -1471,7 +1815,7 @@ function computeTokenUsage(db, now, context = {}) {
     const modelSelectExpr = hasModelCol ? 'model_id' : "'' AS model_id";
     const groupByExpr = hasModelCol ? 'GROUP BY platform, model_id' : 'GROUP BY platform';
     const windowCaseSql = `CASE WHEN platform = 'google' THEN ? WHEN platform IN (${utcPlaceholders}) THEN ? WHEN platform = 'onomeo' THEN ? ELSE ? END`;
-    const queryFloorMs = Math.min(dayAgo, utcStartMs);
+    const queryFloorMs = Math.min(dayAgo, utcStartMs, ptStartMs);
 
     const rluRows = db.prepare(`
       SELECT platform, ${modelSelectExpr},
@@ -1781,7 +2125,8 @@ function computeTokenUsage(db, now, context = {}) {
     const weeklyTokUsed = weeklyTokByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
     const monthlyUsed = usageByModel.get(`${m.platform}:${m.model_id}`) ?? 0;
     const monthlyBudgetKind = resolveMonthlyBudgetKind(m, resolvedBudget, resetCadence);
-    const overrideFields = parseOverriddenFields(m.overrides_json);
+    const rawOv = overrideByKey.get(`${m.platform}\0${m.model_id}`) ?? m.overrides_json;
+    const { overrideFields } = parseOverrideDetails(rawOv);
     const isUserOverriddenLimit = overrideFields.some((f) =>
       f === 'tpdLimit' || f === 'rpdLimit' || f === 'tpmLimit' || f === 'rpmLimit' || f === 'monthlyTokenBudget',
     );
@@ -2265,7 +2610,7 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
       SELECT
         COUNT(*) AS totalRequests,
         COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS successCount,
-        COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0) AS failureCount,
+        COALESCE(SUM(CASE WHEN status != 'success' AND status != 'canceled' THEN 1 ELSE 0 END), 0) AS failureCount,
         COALESCE(SUM(input_tokens), 0) AS inputTokens,
         COALESCE(SUM(output_tokens), 0) AS outputTokens,
         ${avgLatExpr} AS avgLatencyMs,
@@ -2281,7 +2626,7 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
       SELECT
         ${bucketExpr} AS timestamp,
         COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS successCount,
-        COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0) AS failureCount,
+        COALESCE(SUM(CASE WHEN status != 'success' AND status != 'canceled' THEN 1 ELSE 0 END), 0) AS failureCount,
         COALESCE(SUM(input_tokens), 0) AS inputTokens,
         COALESCE(SUM(output_tokens), 0) AS outputTokens
       FROM requests
@@ -2301,7 +2646,7 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
         platform,
         COUNT(*) AS requests,
         COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS successCount,
-        COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0) AS failureCount,
+        COALESCE(SUM(CASE WHEN status != 'success' AND status != 'canceled' THEN 1 ELSE 0 END), 0) AS failureCount,
         ${avgLatExpr} AS avgLatencyMs,
         ${ttfbExpr} AS avgTtfbMs,
         COALESCE(SUM(input_tokens), 0) AS inputTokens,
@@ -2314,12 +2659,14 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
     `).all().map((r) => {
       const reqs = Number(r.requests ?? 0);
       const ok = Number(r.successCount ?? 0);
+      const fail = Number(r.failureCount ?? 0);
+      const rated = ok + fail;
       return {
         platform: r.platform,
         requests: reqs,
         successCount: ok,
-        failureCount: Number(r.failureCount ?? 0),
-        successRate: reqs > 0 ? Math.round((ok / reqs) * 100) : 0,
+        failureCount: fail,
+        successRate: rated > 0 ? Math.round((ok / rated) * 100) : 0,
         avgLatencyMs: Number(r.avgLatencyMs ?? 0),
         avgTtfbMs: r.avgTtfbMs != null ? Number(r.avgTtfbMs) : null,
         inputTokens: Number(r.inputTokens ?? 0),
@@ -2327,13 +2674,15 @@ function computeAnalytics(db, { range = '24h', tzOffsetMin = 0 } = {}) {
       };
     });
 
+    const failCount = Number(sumRow.failureCount ?? 0);
+    const ratedTotal = okCount + failCount;
     return {
       range: safeRange,
       summary: {
         totalRequests: totalReq,
         successCount: okCount,
-        failureCount: Number(sumRow.failureCount ?? 0),
-        successRate: totalReq > 0 ? Math.round((okCount / totalReq) * 100) : 0,
+        failureCount: failCount,
+        successRate: ratedTotal > 0 ? Math.round((okCount / ratedTotal) * 100) : 0,
         inputTokens: Number(sumRow.inputTokens ?? 0),
         outputTokens: Number(sumRow.outputTokens ?? 0),
         avgLatencyMs: Number(sumRow.avgLatencyMs ?? 0),
@@ -2387,6 +2736,41 @@ export function computeCatalogStatus(db) {
   } catch {
     return empty;
   }
+}
+
+function rankAndSummarizeQuotaEntries(entries) {
+  let activeEntries = 0;
+  let warningCount = 0;
+  let staleCount = 0;
+  let unknownCount = 0;
+  for (const e of entries) {
+    if (e.unavailableReason === 'quota_not_reported') unknownCount += 1;
+    else if (e.unavailableReason === 'stale_observation') staleCount += 1;
+    else activeEntries += 1;
+    if (e.warning) warningCount += 1;
+  }
+  const statusRank = (e) => {
+    if (e.warning) return 0;
+    if (e.status === 'exhausted') return 0;
+    if (e.unavailableReason === null) return 1;
+    if (e.unavailableReason === 'reset_not_reported' || e.unavailableReason === 'low_confidence') return 2;
+    if (e.unavailableReason === 'stale_observation') return 3;
+    return 4;
+  };
+  entries.sort((a, b) =>
+    statusRank(a) - statusRank(b)
+    || (a.remainingPct ?? 101) - (b.remainingPct ?? 101)
+    || (b.recentRequests ?? 0) - (a.recentRequests ?? 0)
+    || a.platform.localeCompare(b.platform)
+    || a.quotaPoolKey.localeCompare(b.quotaPoolKey)
+    || a.metric.localeCompare(b.metric));
+  return {
+    totalEntries: entries.length,
+    activeEntries,
+    warningCount,
+    staleCount,
+    unknownCount,
+  };
 }
 
 export function computeQuotaState(db, nowMs = Date.now()) {
@@ -2604,37 +2988,19 @@ export function computeQuotaState(db, nowMs = Date.now()) {
     });
   }
 
-  const statusRank = (e) => {
-    if (e.warning) return 0;
-    if (e.status === 'exhausted') return 0;
-    if (e.unavailableReason === null) return 1;
-    if (e.unavailableReason === 'reset_not_reported' || e.unavailableReason === 'low_confidence') return 2;
-    if (e.unavailableReason === 'stale_observation') return 3;
-    return 4;
-  };
-  entries.sort((a, b) =>
-    statusRank(a) - statusRank(b)
-    || (a.remainingPct ?? 101) - (b.remainingPct ?? 101)
-    || (b.recentRequests ?? 0) - (a.recentRequests ?? 0)
-    || a.platform.localeCompare(b.platform)
-    || a.quotaPoolKey.localeCompare(b.quotaPoolKey)
-    || a.metric.localeCompare(b.metric));
+  const summary = rankAndSummarizeQuotaEntries(entries);
 
   return {
     source: 'sqlite',
     generatedAt: null,
     windowMinutes: QUOTA_OBSERVATION_WINDOW_MIN,
     minForecastRequests: QUOTA_MIN_FORECAST_REQUESTS,
-    totalEntries: entries.length,
-    activeEntries,
-    warningCount,
-    staleCount,
-    unknownCount,
+    ...summary,
     entries,
   };
 }
 
-export function mergeQuotaOutlook(quotaState, outlook) {
+export function mergeQuotaOutlook(quotaState, outlook, nowMs = Date.now()) {
   if (!quotaState || !outlook || !Array.isArray(outlook.pools)) return quotaState;
   const entries = quotaState.entries.map((e) => ({ ...e }));
   const byPool = new Map();
@@ -2658,6 +3024,9 @@ export function mergeQuotaOutlook(quotaState, outlook) {
         if (pool.warning !== undefined && e.unavailableReason === null) e.warning = pool.warning;
       }
     } else {
+      const observedAt = pool.observedAt ? normalizeResetIso(pool.observedAt) : null;
+      const obsMs = observedAt ? Date.parse(observedAt) : NaN;
+      const ageMin = Number.isFinite(obsMs) && obsMs <= nowMs ? Math.round(((nowMs - obsMs) / 60_000) * 10) / 10 : null;
       entries.push({
         platform: String(pool.platform),
         keyId: null,
@@ -2672,8 +3041,8 @@ export function mergeQuotaOutlook(quotaState, outlook) {
         source: pool.limit != null ? 'quota_outlook' : 'local_traffic',
         confidence: pool.limit != null ? 0.9 : 0,
         notes: pool.limit != null ? 'Da /api/fallback/quota-forecast' : 'Nessun header quota esposto dal provider',
-        observedAt: pool.observedAt ? normalizeResetIso(pool.observedAt) : null,
-        ageMin: null,
+        observedAt,
+        ageMin,
         stale: pool.unavailableReason === 'stale_observation',
         unavailableReason: pool.unavailableReason ?? null,
         recentRequests: Number(pool.recentRequestCount ?? 0),
@@ -2684,41 +3053,13 @@ export function mergeQuotaOutlook(quotaState, outlook) {
       });
     }
   }
-  let activeEntries = 0;
-  let warningCount = 0;
-  let staleCount = 0;
-  let unknownCount = 0;
-  for (const e of entries) {
-    if (e.unavailableReason === 'quota_not_reported') unknownCount += 1;
-    else if (e.unavailableReason === 'stale_observation') staleCount += 1;
-    else activeEntries += 1;
-    if (e.warning) warningCount += 1;
-  }
-  const statusRank = (e) => {
-    if (e.warning) return 0;
-    if (e.status === 'exhausted') return 0;
-    if (e.unavailableReason === null) return 1;
-    if (e.unavailableReason === 'reset_not_reported' || e.unavailableReason === 'low_confidence') return 2;
-    if (e.unavailableReason === 'stale_observation') return 3;
-    return 4;
-  };
-  entries.sort((a, b) =>
-    statusRank(a) - statusRank(b)
-    || (a.remainingPct ?? 101) - (b.remainingPct ?? 101)
-    || (b.recentRequests ?? 0) - (a.recentRequests ?? 0)
-    || a.platform.localeCompare(b.platform)
-    || a.quotaPoolKey.localeCompare(b.quotaPoolKey)
-    || a.metric.localeCompare(b.metric));
+  const summary = rankAndSummarizeQuotaEntries(entries);
   return {
     source: 'rest_admin',
     generatedAt: outlook.generatedAt || null,
     windowMinutes: Number(outlook.observationWindowMinutes ?? quotaState.windowMinutes ?? QUOTA_OBSERVATION_WINDOW_MIN),
     minForecastRequests: Number(outlook.minimumRequests ?? quotaState.minForecastRequests ?? QUOTA_MIN_FORECAST_REQUESTS),
-    totalEntries: entries.length,
-    activeEntries,
-    warningCount,
-    staleCount,
-    unknownCount,
+    ...summary,
     entries,
   };
 }
@@ -3448,6 +3789,9 @@ function inferModelMaker(platform, modelId, organizationId) {
 }
 
 function readZipCsvMap(buf, wantedSet) {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) {
+    throw new Error('Archivio ZIP non valido o troncato');
+  }
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
@@ -3459,8 +3803,11 @@ function readZipCsvMap(buf, wantedSet) {
   const cdSize = buf.readUInt32LE(eocd + 12);
   let ptr = buf.readUInt32LE(eocd + 16);
   const cdEnd = ptr + cdSize;
+  if (ptr > buf.length || cdEnd > buf.length) {
+    throw new Error('Directory centrale ZIP fuori dai limiti');
+  }
   const out = {};
-  while (ptr < cdEnd) {
+  while (ptr + 46 <= cdEnd && ptr + 46 <= buf.length) {
     if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
     const compMethod = buf.readUInt16LE(ptr + 10);
     const compSize = buf.readUInt32LE(ptr + 20);
@@ -3468,15 +3815,20 @@ function readZipCsvMap(buf, wantedSet) {
     const extraLen = buf.readUInt16LE(ptr + 30);
     const commentLen = buf.readUInt16LE(ptr + 32);
     const localOffset = buf.readUInt32LE(ptr + 42);
-    const name = buf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
+    const nameEnd = ptr + 46 + nameLen;
+    if (nameEnd > buf.length) break;
+    const name = buf.toString('utf8', ptr + 46, nameEnd);
     ptr += 46 + nameLen + extraLen + commentLen;
     if (!wantedSet.has(name)) continue;
+    if (localOffset + 30 > buf.length) continue;
     const lhNameLen = buf.readUInt16LE(localOffset + 26);
     const lhExtraLen = buf.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + lhNameLen + lhExtraLen;
-    const raw = buf.subarray(dataStart, dataStart + compSize);
+    const dataEnd = dataStart + compSize;
+    if (dataStart > buf.length || dataEnd > buf.length || dataEnd < dataStart) continue;
+    const raw = buf.subarray(dataStart, dataEnd);
     if (compMethod === 0) out[name] = raw.toString('utf8');
-    else if (compMethod === 8) out[name] = zlib.inflateRawSync(raw).toString('utf8');
+    else if (compMethod === 8) out[name] = zlib.inflateRawSync(raw, { maxOutputLength: 25 * 1024 * 1024 }).toString('utf8');
   }
   return out;
 }
@@ -4063,9 +4415,18 @@ async function fetchLiveBenchmarksSnapshot() {
   ]);
 
   const [fullRes, compactRes, epochRes, benchlmRes, makerBrands] = await Promise.all([
-    fetch('https://api.llm-stats.com/leaderboard/models/full', { signal: AbortSignal.timeout(25000) }),
-    fetch('https://api.llm-stats.com/leaderboard/indexes/compact', { signal: AbortSignal.timeout(25000) }),
-    fetch('https://epoch.ai/data/benchmark_data.zip', { signal: AbortSignal.timeout(35000) }),
+    fetch('https://api.llm-stats.com/leaderboard/models/full', { signal: AbortSignal.timeout(25000) }).catch((err) => {
+      console.warn('[Benchmarks] LLM Stats full non raggiungibile:', err.message);
+      return null;
+    }),
+    fetch('https://api.llm-stats.com/leaderboard/indexes/compact', { signal: AbortSignal.timeout(25000) }).catch((err) => {
+      console.warn('[Benchmarks] LLM Stats compact non raggiungibile:', err.message);
+      return null;
+    }),
+    fetch('https://epoch.ai/data/benchmark_data.zip', { signal: AbortSignal.timeout(35000) }).catch((err) => {
+      console.warn('[Benchmarks] Epoch AI ZIP non raggiungibile:', err.message);
+      return null;
+    }),
     fetch('https://benchlm.ai/data/models.json', {
       signal: AbortSignal.timeout(25000),
       headers: { 'User-Agent': 'FLLMAPI-Console/1.0' },
@@ -4076,12 +4437,26 @@ async function fetchLiveBenchmarksSnapshot() {
     fetchSimpleIconsBrands(),
   ]);
 
-  const modelsFull = fullRes.ok ? await fullRes.json() : [];
-  const compactIndexes = compactRes.ok ? await compactRes.json() : {};
+  let modelsFull = [];
+  if (fullRes && fullRes.ok) {
+    try { modelsFull = await fullRes.json(); } catch (err) {
+      console.warn('[Benchmarks] Parsing LLM Stats full fallito:', err.message);
+    }
+  }
+  let compactIndexes = {};
+  if (compactRes && compactRes.ok) {
+    try { compactIndexes = await compactRes.json(); } catch (err) {
+      console.warn('[Benchmarks] Parsing LLM Stats compact fallito:', err.message);
+    }
+  }
   let epochCsvMap = {};
-  if (epochRes.ok) {
-    const zipBuf = Buffer.from(await epochRes.arrayBuffer());
-    epochCsvMap = readZipCsvMap(zipBuf, WANTED_EPOCH_FILES);
+  if (epochRes && epochRes.ok) {
+    try {
+      const zipBuf = Buffer.from(await epochRes.arrayBuffer());
+      epochCsvMap = readZipCsvMap(zipBuf, WANTED_EPOCH_FILES);
+    } catch (err) {
+      console.warn('[Benchmarks] Lettura Epoch AI ZIP fallita:', err.message);
+    }
   }
   let benchlmModels = [];
   if (benchlmRes && benchlmRes.ok) {
@@ -4102,9 +4477,7 @@ async function fetchLiveBenchmarksSnapshot() {
   }
   inMemoryBenchmarks = snapshot;
   try {
-    const dir = path.dirname(BENCHMARKS_CACHE_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(BENCHMARKS_CACHE_PATH, JSON.stringify(snapshot), 'utf8');
+    writeFileAtomicSync(BENCHMARKS_CACHE_PATH, JSON.stringify(snapshot));
   } catch (err) {
     console.warn('[Benchmarks] Impossibile salvare benchmarks-cache.json:', err.message);
   }
@@ -4117,9 +4490,8 @@ async function ensureBenchmarksSnapshot(force = false) {
     if (cached) {
       const ageMs = Date.now() - Date.parse(cached.syncedAt || 0);
       if (Number.isFinite(ageMs) && ageMs > BENCHMARKS_TTL_MS && !benchmarksRefreshPromise) {
-        benchmarksRefreshPromise = fetchLiveBenchmarksSnapshot()
-          .catch((e) => console.warn('[Benchmarks] Refresh background fallito:', e.message))
-          .finally(() => { benchmarksRefreshPromise = null; });
+        benchmarksRefreshPromise = fetchLiveBenchmarksSnapshot().finally(() => { benchmarksRefreshPromise = null; });
+        benchmarksRefreshPromise.catch((e) => console.warn('[Benchmarks] Refresh background fallito:', e.message));
       }
       return { snapshot: cached, stale: ageMs > BENCHMARKS_TTL_MS, error: null };
     }
@@ -4280,20 +4652,35 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-
   // Helper per rispondere JSON
   const sendJson = (status, data) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(data));
   };
 
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  } catch {
+    sendJson(400, { error: 'Bad Request: URL o header Host non valido' });
+    return;
+  }
+
   // 1. Static Web Dashboard
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
     const htmlPath = path.join(__dirname, 'public', 'index.html');
     if (fs.existsSync(htmlPath)) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      fs.createReadStream(htmlPath).pipe(res);
+      const stream = fs.createReadStream(htmlPath);
+      stream.on('error', (err) => {
+        console.error('[Console] Errore lettura index.html:', err.message);
+        if (!res.headersSent) {
+          sendJson(500, { error: 'Errore lettura dashboard' });
+        } else {
+          res.end();
+        }
+      });
+      stream.pipe(res);
       return;
     }
   }
@@ -4327,84 +4714,94 @@ const server = http.createServer((req, res) => {
 
   // 4. Login (POST /api/auth/login)
   if (req.method === 'POST' && url.pathname === '/api/auth/login') {
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', async () => {
-      try {
-        const { email, password } = JSON.parse(body || '{}');
+    (async () => {
+      const { email, password } = await readJsonBody(req, { maxBytes: 64_000 });
+      const clientIp = getClientIp(req);
+      const normEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : '';
+      const rlKeys = [`ip:${clientIp}`];
+      if (normEmail) rlKeys.push(`email:${normEmail}`);
 
-        // Opzione A: Master Password via env (modalità sola lettura SQLite)
-        if (MASTER_PASSWORD && password === MASTER_PASSWORD) {
-          const token = createSessionToken(email || 'admin');
-          console.log('[Console Auth] Accesso riuscito via CONSOLE_PASSWORD');
-          sendJson(200, {
-            success: true,
-            token,
-            email: email || 'admin',
-            adminStatus: {
-              urlConfigured: Boolean(FREELLMAPI_ADMIN_URL),
-              connected: false,
-              reason: FREELLMAPI_ADMIN_URL ? 'Accesso via CONSOLE_PASSWORD: REST Admin non autenticata' : 'FREELLMAPI_ADMIN_URL non configurata (sola lettura SQLite)',
-            },
-          });
-          return;
-        }
+      const rl = checkLoginRateLimit(rlKeys);
+      if (rl.limited) {
+        res.setHeader('Retry-After', String(rl.retryAfterSec));
+        sendJson(429, { error: 'Troppi tentativi di accesso falliti. Riprova più tardi.' });
+        return;
+      }
 
-        // Opzione B: Verifica credenziali contro la tabella users di FreeLLMAPI
-        const db = getDbInstance();
-        if (!db) {
-          sendJson(503, { error: 'Database FreeLLMAPI non ancora collegato. Riprova tra poco.' });
-          return;
-        }
-
-        let userRow = null;
-        try {
-          if (email && email.trim()) {
-            const q = db.prepare('SELECT id, email, password_hash FROM users WHERE email = ?');
-            userRow = typeof q.get === 'function' ? q.get(email.trim().toLowerCase()) : null;
-          } else {
-            // Se l'utente inserisce solo la password, controlla il primo account unico
-            const q = db.prepare('SELECT id, email, password_hash FROM users LIMIT 1');
-            userRow = typeof q.get === 'function' ? q.get() : null;
-          }
-        } catch (e) {
-          console.warn('[Console Auth] Query users table failed:', e.message);
-        }
-
-        if (typeof db.close === 'function') db.close();
-
-        if (userRow && verifyPassword(password, userRow.password_hash)) {
-          let sid = null;
-          let adminStatus = {
+      // Opzione A: Master Password via env (modalità sola lettura SQLite)
+      if (MASTER_PASSWORD && typeof password === 'string' && timingSafeEqualStrings(password, MASTER_PASSWORD)) {
+        clearLoginFailures(rlKeys);
+        const token = createSessionToken(email || 'admin');
+        console.log('[Console Auth] Accesso riuscito via CONSOLE_PASSWORD');
+        sendJson(200, {
+          success: true,
+          token,
+          email: email || 'admin',
+          adminStatus: {
             urlConfigured: Boolean(FREELLMAPI_ADMIN_URL),
             connected: false,
-            reason: 'FREELLMAPI_ADMIN_URL non configurata (modalità sola lettura SQLite)',
-          };
-          if (FREELLMAPI_ADMIN_URL) {
-            sid = crypto.randomBytes(16).toString('hex');
-            const loginRes = await loginFreeLlmApiAdmin(userRow.email, password);
-            if (loginRes.ok) {
-              adminSessions.set(sid, { token: loginRes.token, email: userRow.email, createdAt: Date.now() });
-              adminLastError.delete(sid);
-              adminStatus = { urlConfigured: true, connected: true, reason: null };
-              console.log(`[Console Admin] Sessione REST Admin collegata per ${userRow.email}`);
-            } else {
-              adminLastError.set(sid, loginRes.error || 'Login REST Admin non riuscito');
-              adminStatus = { urlConfigured: true, connected: false, reason: loginRes.error || 'Login REST Admin non riuscito' };
-              console.warn(`[Console Admin] Impossibile collegare REST Admin: ${loginRes.error}`);
-            }
-          }
-          const token = createSessionToken(userRow.email, sid);
-          console.log(`[Console Auth] Login riuscito per ${userRow.email} usando credenziali FreeLLMAPI`);
-          sendJson(200, { success: true, token, email: userRow.email, adminStatus });
-          return;
-        }
-
-        console.warn(`[Console Auth] Tentativo di login fallito per email: ${email || 'unknown'}`);
-        sendJson(401, { error: 'Email o password non validi' });
-      } catch (err) {
-        sendJson(500, { error: 'Errore interno', details: err.message });
+            reason: FREELLMAPI_ADMIN_URL ? 'Accesso via CONSOLE_PASSWORD: REST Admin non autenticata' : 'FREELLMAPI_ADMIN_URL non configurata (sola lettura SQLite)',
+          },
+        });
+        return;
       }
+
+      // Opzione B: Verifica credenziali contro la tabella users di FreeLLMAPI
+      const db = getDbInstance();
+      if (!db) {
+        sendJson(503, { error: 'Database FreeLLMAPI non ancora collegato. Riprova tra poco.' });
+        return;
+      }
+
+      let userRow = null;
+      try {
+        if (normEmail) {
+          const q = db.prepare('SELECT id, email, password_hash FROM users WHERE email = ?');
+          userRow = typeof q.get === 'function' ? q.get(normEmail) : null;
+        } else {
+          // Se l'utente inserisce solo la password, controlla il primo account unico
+          const q = db.prepare('SELECT id, email, password_hash FROM users LIMIT 1');
+          userRow = typeof q.get === 'function' ? q.get() : null;
+        }
+      } catch (e) {
+        console.warn('[Console Auth] Query users table failed:', e.message);
+      } finally {
+        if (typeof db.close === 'function') db.close();
+      }
+
+      if (userRow && verifyPassword(password, userRow.password_hash)) {
+        clearLoginFailures(rlKeys);
+        let sid = null;
+        let adminStatus = {
+          urlConfigured: Boolean(FREELLMAPI_ADMIN_URL),
+          connected: false,
+          reason: 'FREELLMAPI_ADMIN_URL non configurata (modalità sola lettura SQLite)',
+        };
+        if (FREELLMAPI_ADMIN_URL) {
+          sid = crypto.randomBytes(16).toString('hex');
+          const loginRes = await loginFreeLlmApiAdmin(userRow.email, password);
+          if (loginRes.ok) {
+            setAdminSession(sid, { token: loginRes.token, email: userRow.email, createdAt: Date.now() });
+            adminStatus = { urlConfigured: true, connected: true, reason: null };
+            console.log(`[Console Admin] Sessione REST Admin collegata per ${userRow.email}`);
+          } else {
+            setAdminLastError(sid, loginRes.error || 'Login REST Admin non riuscito');
+            adminStatus = { urlConfigured: true, connected: false, reason: loginRes.error || 'Login REST Admin non riuscito' };
+            console.warn(`[Console Admin] Impossibile collegare REST Admin: ${loginRes.error}`);
+          }
+        }
+        const token = createSessionToken(userRow.email, sid);
+        console.log(`[Console Auth] Login riuscito per ${userRow.email} usando credenziali FreeLLMAPI`);
+        sendJson(200, { success: true, token, email: userRow.email, adminStatus });
+        return;
+      }
+
+      recordLoginFailure(rlKeys);
+      console.warn(`[Console Auth] Tentativo di login fallito per email: ${normEmail || 'unknown'}`);
+      sendJson(401, { error: 'Email o password non validi' });
+    })().catch((err) => {
+      const code = err?.statusCode || 500;
+      sendJson(code, { error: err?.message || 'Errore interno', ...(err?.details ? { details: err.details } : {}) });
     });
     return;
   }
@@ -4424,29 +4821,26 @@ const server = http.createServer((req, res) => {
 
   // 6. POST /api/config (protetto)
   if (req.method === 'POST' && url.pathname === '/api/config') {
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', () => {
-      try {
-        const parsed = JSON.parse(body || '{}');
-        const current = getConfig();
-        const updated = {
-          waitAndRetryRpm: Boolean(parsed.waitAndRetryRpm ?? current.waitAndRetryRpm),
-          maxWaitSeconds: clampConfigNumber(parsed.maxWaitSeconds, current.maxWaitSeconds ?? 15, 1, 60),
-          jitterMs: clampConfigNumber(parsed.jitterMs, current.jitterMs ?? 250, 0, 2000),
-          maxInPlaceWaits: clampConfigNumber(parsed.maxInPlaceWaits, current.maxInPlaceWaits ?? 3, 1, 10),
-          fallbackBackoffSeconds: clampConfigNumber(parsed.fallbackBackoffSeconds, current.fallbackBackoffSeconds ?? 5, 1, 30),
-          rotateOnlyOnDailyQuota: Boolean(parsed.rotateOnlyOnDailyQuota ?? current.rotateOnlyOnDailyQuota),
-          preFlightTpmCheck: Boolean(parsed.preFlightTpmCheck ?? current.preFlightTpmCheck),
-          strictSingleProvider: Boolean(parsed.strictSingleProvider ?? current.strictSingleProvider),
-          updatedAt: new Date().toISOString(),
-        };
-        fs.writeFileSync(CONFIG_PATH, JSON.stringify(updated, null, 2), 'utf-8');
-        console.log(`[Console] Regole aggiornate da ${authUser.email}:`, updated);
-        sendJson(200, { success: true, config: updated });
-      } catch (err) {
-        sendJson(500, { error: 'Errore durante il salvataggio', details: err.message });
-      }
+    (async () => {
+      const parsed = await readJsonBody(req, { maxBytes: 64_000 });
+      const current = getConfig();
+      const updated = {
+        waitAndRetryRpm: Boolean(parsed.waitAndRetryRpm ?? current.waitAndRetryRpm),
+        maxWaitSeconds: clampConfigNumber(parsed.maxWaitSeconds, current.maxWaitSeconds ?? 15, 1, 60),
+        jitterMs: clampConfigNumber(parsed.jitterMs, current.jitterMs ?? 250, 0, 2000),
+        maxInPlaceWaits: clampConfigNumber(parsed.maxInPlaceWaits, current.maxInPlaceWaits ?? 3, 1, 10),
+        fallbackBackoffSeconds: clampConfigNumber(parsed.fallbackBackoffSeconds, current.fallbackBackoffSeconds ?? 5, 1, 30),
+        rotateOnlyOnDailyQuota: Boolean(parsed.rotateOnlyOnDailyQuota ?? current.rotateOnlyOnDailyQuota),
+        preFlightTpmCheck: Boolean(parsed.preFlightTpmCheck ?? current.preFlightTpmCheck),
+        strictSingleProvider: Boolean(parsed.strictSingleProvider ?? current.strictSingleProvider),
+        updatedAt: new Date().toISOString(),
+      };
+      writeFileAtomicSync(CONFIG_PATH, JSON.stringify(updated, null, 2));
+      console.log(`[Console] Regole aggiornate da ${authUser.email}:`, updated);
+      sendJson(200, { success: true, config: updated });
+    })().catch((err) => {
+      const code = err?.statusCode || 500;
+      sendJson(code, { error: err?.message || 'Errore durante il salvataggio', ...(err?.details ? { details: err.details } : {}) });
     });
     return;
   }
@@ -4486,21 +4880,18 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (req.method === 'PUT' && url.pathname === '/api/admin/cache/config') {
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', async () => {
-      try {
-        const parsed = JSON.parse(body || '{}');
-        if (typeof parsed.enabled !== 'boolean' && parsed.enabled !== null) {
-          sendJson(400, { error: 'Campo `enabled` richiesto (boolean o null)' });
-          return;
-        }
-        const r = await adminFetch(authUser, 'PUT', '/api/cache/config', { enabled: parsed.enabled });
-        if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
-        sendJson(200, r.data);
-      } catch (err) {
-        sendJson(400, { error: 'JSON non valido', details: err.message });
+    (async () => {
+      const parsed = await readJsonBody(req, { maxBytes: 64_000 });
+      if (typeof parsed.enabled !== 'boolean' && parsed.enabled !== null) {
+        sendJson(400, { error: 'Campo `enabled` richiesto (boolean o null)' });
+        return;
       }
+      const r = await adminFetch(authUser, 'PUT', '/api/cache/config', { enabled: parsed.enabled });
+      if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+      sendJson(200, r.data);
+    })().catch((err) => {
+      const code = err?.statusCode || 400;
+      sendJson(code, { error: err?.message || 'JSON non valido', ...(err?.details ? { details: err.details } : {}) });
     });
     return;
   }
@@ -4517,22 +4908,19 @@ const server = http.createServer((req, res) => {
   const adminModelMatch = url.pathname.match(/^\/api\/admin\/models\/(\d+)$/);
   if (req.method === 'PATCH' && adminModelMatch) {
     const modelId = Number(adminModelMatch[1]);
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', async () => {
-      try {
-        const parsed = JSON.parse(body || '{}');
-        const { patch, error } = sanitizeModelPatchPayload(parsed);
-        if (error) {
-          sendJson(400, { error });
-          return;
-        }
-        const r = await adminFetch(authUser, 'PATCH', `/api/models/${modelId}`, patch);
-        if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
-        sendJson(200, r.data);
-      } catch (err) {
-        sendJson(400, { error: 'JSON non valido', details: err.message });
+    (async () => {
+      const parsed = await readJsonBody(req, { maxBytes: 64_000 });
+      const { patch, error } = sanitizeModelPatchPayload(parsed);
+      if (error) {
+        sendJson(400, { error });
+        return;
       }
+      const r = await adminFetch(authUser, 'PATCH', `/api/models/${modelId}`, patch);
+      if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+      sendJson(200, r.data);
+    })().catch((err) => {
+      const code = err?.statusCode || 400;
+      sendJson(code, { error: err?.message || 'JSON non valido', ...(err?.details ? { details: err.details } : {}) });
     });
     return;
   }
@@ -4562,6 +4950,8 @@ const server = http.createServer((req, res) => {
     try {
       const inv = computeLimitsInventory(db);
       sendJson(200, { connected: true, adminStatus: getAdminStatus(authUser), ...inv });
+    } catch (err) {
+      sendJson(500, { error: 'Errore lettura inventario limiti', details: err.message });
     } finally {
       if (typeof db.close === 'function') db.close();
     }
@@ -4570,32 +4960,29 @@ const server = http.createServer((req, res) => {
 
   // 7g. Save/delete manual priority documentation URL per provider (provider-sources.json, never writes SQLite)
   if (req.method === 'PUT' && url.pathname === '/api/limits/sources') {
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', () => {
-      try {
-        const { platform, url: docUrl } = JSON.parse(body || '{}');
-        const plat = String(platform || '').trim().toLowerCase();
-        if (!plat || !/^[a-z0-9][a-z0-9_-]{0,49}$/.test(plat)) {
-          sendJson(400, { error: 'Provider non valido' });
+    (async () => {
+      const { platform, url: docUrl } = await readJsonBody(req, { maxBytes: 64_000 });
+      const plat = String(platform || '').trim().toLowerCase();
+      if (!plat || !/^[a-z0-9][a-z0-9_-]{0,49}$/.test(plat)) {
+        sendJson(400, { error: 'Provider non valido' });
+        return;
+      }
+      const cleanUrl = String(docUrl || '').trim();
+      const sources = getProviderSources();
+      if (!cleanUrl) {
+        delete sources[plat];
+      } else {
+        if (!isSafeExternalHttpUrl(cleanUrl)) {
+          sendJson(400, { error: 'URL non valido (richiesto http/https pubblico)' });
           return;
         }
-        const cleanUrl = String(docUrl || '').trim();
-        const sources = getProviderSources();
-        if (!cleanUrl) {
-          delete sources[plat];
-        } else {
-          if (!isSafeExternalHttpUrl(cleanUrl)) {
-            sendJson(400, { error: 'URL non valido (richiesto http/https pubblico)' });
-            return;
-          }
-          sources[plat] = { url: cleanUrl, updatedAt: new Date().toISOString() };
-        }
-        saveProviderSources(sources);
-        sendJson(200, { success: true, platform: plat, url: cleanUrl });
-      } catch (err) {
-        sendJson(400, { error: 'JSON non valido', details: err.message });
+        sources[plat] = { url: cleanUrl, updatedAt: new Date().toISOString() };
       }
+      saveProviderSources(sources);
+      sendJson(200, { success: true, platform: plat, url: cleanUrl });
+    })().catch((err) => {
+      const code = err?.statusCode || 400;
+      sendJson(code, { error: err?.message || 'JSON non valido', ...(err?.details ? { details: err.details } : {}) });
     });
     return;
   }
@@ -4612,172 +4999,190 @@ const server = http.createServer((req, res) => {
 
   // 7i. Propose limit/capability updates for one provider (Propose -> Review -> Apply; never writes DB)
   if (req.method === 'POST' && url.pathname === '/api/admin/limits/propose') {
-    let body = '';
-    req.on('data', chunk => {
-      body += chunk;
-      if (body.length > 250_000) req.destroy();
-    });
-    req.on('end', async () => {
-      try {
-        const input = JSON.parse(body || '{}');
-        const platform = String(input.platform || '').trim().toLowerCase();
-        if (!platform) return sendJson(400, { error: 'Provider mancante' });
+    (async () => {
+      const input = await readJsonBody(req, { maxBytes: 250_000 });
+      const platform = String(input.platform || '').trim().toLowerCase();
+      if (!platform) return sendJson(400, { error: 'Provider mancante' });
 
-        const db = getDbInstance();
-        if (!db) return sendJson(503, { error: 'Database SQLite non disponibile' });
-        let inv;
-        try { inv = computeLimitsInventory(db); } finally { if (typeof db.close === 'function') db.close(); }
-        const prov = inv.providers.find((p) => p.platform === platform);
-        if (!prov) return sendJson(404, { error: `Nessun modello attivo trovato per "${platform}"` });
+      const db = getDbInstance();
+      if (!db) return sendJson(503, { error: 'Database SQLite non disponibile' });
+      let inv;
+      try { inv = computeLimitsInventory(db); } finally { if (typeof db.close === 'function') db.close(); }
+      const prov = inv.providers.find((p) => p.platform === platform);
+      if (!prov) return sendJson(404, { error: `Nessun modello attivo trovato per "${platform}"` });
 
-        const modelFilter = input.model ? String(input.model).trim() : 'auto';
-        const useDecision = Boolean(input.useDecision);
-        const decisionModel = input.decisionModel ? String(input.decisionModel).trim() : 'auto';
-        const pastedText = typeof input.pastedText === 'string' ? input.pastedText.trim().slice(0, 100_000) : '';
-        const customUrl = typeof input.customUrl === 'string' && input.customUrl.trim() ? input.customUrl.trim() : prov.savedUrl;
+      const modelFilter = input.model ? String(input.model).trim() : 'auto';
+      const useDecision = Boolean(input.useDecision);
+      const decisionModel = input.decisionModel ? String(input.decisionModel).trim() : 'auto';
+      const pastedText = typeof input.pastedText === 'string' ? input.pastedText.trim().slice(0, 100_000) : '';
+      const customUrl = typeof input.customUrl === 'string' && input.customUrl.trim() ? input.customUrl.trim() : prov.savedUrl;
 
-        const warnings = [];
-        let sourceUsed = null;
-        let sourceUrl = null;
-        let sourceText = '';
-        let structuredSpecs = new Map();
+      const warnings = [];
+      let sourceUsed = null;
+      let sourceUrl = null;
+      let sourceText = '';
+      let structuredSpecs = new Map();
 
-        // Always fetch deterministic public structured API specs when available (zero LLM hallucinations for context/tools/vision)
-        if (prov.supportsPublicApi && !pastedText) {
-          const pub = await fetchPublicStructuredSpecs(platform, prov.models);
-          if (pub.ok) {
-            structuredSpecs = pub.specs;
-          } else if (pub.error) {
-            warnings.push(pub.error);
-          }
+      // Always fetch deterministic public structured API specs when available (zero LLM hallucinations for context/tools/vision)
+      if (prov.supportsPublicApi && !pastedText) {
+        const pub = await fetchPublicStructuredSpecs(platform, prov.models);
+        if (pub.ok) {
+          structuredSpecs = pub.specs;
+        } else if (pub.error) {
+          warnings.push(pub.error);
         }
-
-        // Resolve text source priority: 1) pastedText, 2) custom/saved URL, 3) web_search MCP
-        let unifiedKey = null;
-        const needLlm = Boolean(pastedText || customUrl || input.useWebSearch !== false);
-        if (needLlm && getAdminStatus(authUser).connected) {
-          const kr = await getUnifiedKeyViaAdmin(authUser);
-          if (kr.ok) unifiedKey = kr.apiKey;
-          else warnings.push(`Estrazione LLM non disponibile: ${kr.error}`);
-        }
-
-        if (pastedText) {
-          sourceUsed = 'manual_paste';
-          sourceUrl = null;
-          sourceText = pastedText;
-        } else if (customUrl) {
-          const fetched = await smartFetchDocText(customUrl);
-          if (fetched.ok) {
-            sourceUsed = fetched.method;
-            sourceUrl = fetched.sourceUrl;
-            sourceText = fetched.text;
-          } else {
-            warnings.push(fetched.error || 'Impossibile leggere URL salvato');
-          }
-        } else if (unifiedKey && input.useWebSearch !== false) {
-          const searchRes = await callFreeLlmWebSearch(unifiedKey, `${platform} api free tier rate limits rpm rpd tpm tpd docs`);
-          if (searchRes.ok && searchRes.results.length > 0) {
-            const topUrl = searchRes.results[0]?.url;
-            if (topUrl) {
-              const fetched = await smartFetchDocText(topUrl);
-              if (fetched.ok) {
-                sourceUsed = `${fetched.method}+search`;
-                sourceUrl = fetched.sourceUrl;
-                sourceText = fetched.text;
-              }
-            }
-            if (!sourceText) {
-              sourceUsed = 'web_search_snippets';
-              sourceUrl = searchRes.results[0]?.url || null;
-              sourceText = searchRes.results.map((r) => `[Source: ${r.url}]\n${r.title}\n${r.content || ''}`).join('\n\n');
-            }
-          } else {
-            warnings.push(searchRes.error || 'Nessun risultato dal web search');
-          }
-        }
-
-        // Run LLM extraction if we have text + unified key
-        const llmByModel = new Map();
-        let llmModelUsed = null;
-        if (sourceText && unifiedKey) {
-          const ext = await runLimitsExtractionLlm(unifiedKey, modelFilter, platform, prov.models, sourceText, sourceUrl);
-          if (ext.ok) {
-            llmModelUsed = ext.modelUsed;
-            for (const p of ext.proposals) {
-              if (p?.modelId) llmByModel.set(String(p.modelId), p);
-            }
-          } else {
-            warnings.push(`Estrazione LLM fallita: ${ext.error}`);
-          }
-        }
-
-        // Merge current model rows + deterministic public API + LLM extraction into reviewable proposals
-        const proposals = [];
-        for (const m of prov.models) {
-          const pub = structuredSpecs.get(m.modelId) || null;
-          const llm = llmByModel.get(m.modelId) || null;
-          if (!pub && !llm) continue;
-
-          const toIntOrNull = (v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null);
-          const toBoolOrNull = (v) => (typeof v === 'boolean' ? v : null);
-
-          const proposed = {
-            rpmLimit: toIntOrNull(llm?.rpmLimit),
-            rpdLimit: toIntOrNull(llm?.rpdLimit),
-            tpmLimit: toIntOrNull(llm?.tpmLimit),
-            tpdLimit: toIntOrNull(llm?.tpdLimit),
-            contextWindow: pub?.contextWindow ?? toIntOrNull(llm?.contextWindow),
-            supportsTools: pub?.supportsTools !== undefined ? pub.supportsTools : toBoolOrNull(llm?.supportsTools),
-            supportsVision: pub?.supportsVision !== undefined ? pub.supportsVision : toBoolOrNull(llm?.supportsVision),
-          };
-          const proposedDiff = {};
-          for (const f of EDITABLE_LIMIT_FIELDS) {
-            if (proposed[f] !== null && proposed[f] !== m[f]) {
-              proposedDiff[f] = proposed[f];
-            }
-          }
-          const item = {
-            modelDbId: m.modelDbId,
-            platform: m.platform,
-            modelId: m.modelId,
-            displayName: m.displayName,
-            current: {
-              rpmLimit: m.rpmLimit, rpdLimit: m.rpdLimit, tpmLimit: m.tpmLimit, tpdLimit: m.tpdLimit,
-              contextWindow: m.contextWindow, supportsTools: m.supportsTools, supportsVision: m.supportsVision,
-            },
-            proposed,
-            hasDiff: Object.keys(proposedDiff).length > 0,
-            changedFields: Object.keys(proposedDiff),
-            tierFound: llm?.tierFound || (pub ? 'public_api' : 'not_listed'),
-            scope: llm?.scope || 'unknown',
-            sourceUrl: llm?.sourceUrl || pub?.sourceUrl || sourceUrl || null,
-            quote: llm?.quote || (pub ? `Official public API (${pub.sourceUrl})` : null),
-            warning: llm?.warning || null,
-            structuredApplied: Boolean(pub),
-            decisionCheck: null,
-          };
-          if (useDecision && item.hasDiff && llm && sourceText && getAdminStatus(authUser).connected) {
-            item.decisionCheck = await runDecisionVerification(authUser, decisionModel, sourceText, m, item);
-          }
-          proposals.push(item);
-        }
-
-        if (proposals.length === 0 && warnings.length === 0) {
-          warnings.push('Nessuna proposta estratta per i modelli attivi di questo provider.');
-        }
-
-        sendJson(200, {
-          platform,
-          sourceUsed: sourceUsed || (structuredSpecs.size > 0 ? 'public_api' : 'none'),
-          sourceUrl: sourceUrl || (structuredSpecs.size > 0 ? `https://${platform === 'openrouter' ? 'openrouter.ai' : 'api.sambanova.ai'}/api/v1/models` : null),
-          modelUsed: llmModelUsed,
-          decisionUsed: useDecision,
-          warnings,
-          proposals,
-        });
-      } catch (err) {
-        sendJson(500, { error: 'Errore durante analisi limiti', details: err.message });
       }
+
+      // Resolve text source priority: 1) pastedText, 2) custom/saved URL, 3) web_search MCP
+      let unifiedKey = null;
+      const needLlm = Boolean(pastedText || customUrl || input.useWebSearch !== false);
+      const adminConnected = getAdminStatus(authUser).connected;
+      if (!adminConnected) {
+        warnings.push('REST Admin non connessa: estrazione LLM e verifica Decision disabilitate.');
+      } else if (needLlm) {
+        const kr = await getUnifiedKeyViaAdmin(authUser);
+        if (kr.ok) unifiedKey = kr.apiKey;
+        else warnings.push(`Estrazione LLM non disponibile: ${kr.error}`);
+      }
+
+      if (pastedText) {
+        sourceUsed = 'manual_paste';
+        sourceUrl = null;
+        sourceText = pastedText;
+      } else if (customUrl) {
+        const fetched = await smartFetchDocText(customUrl);
+        if (fetched.ok) {
+          sourceUsed = fetched.method;
+          sourceUrl = fetched.sourceUrl;
+          sourceText = fetched.text;
+        } else {
+          warnings.push(fetched.error || 'Impossibile leggere URL salvato');
+        }
+      } else if (unifiedKey && input.useWebSearch !== false) {
+        const searchRes = await callFreeLlmWebSearch(unifiedKey, `${platform} api free tier rate limits rpm rpd tpm tpd docs`);
+        if (searchRes.ok && searchRes.results.length > 0) {
+          const topUrl = searchRes.results[0]?.url;
+          if (topUrl) {
+            const fetched = await smartFetchDocText(topUrl);
+            if (fetched.ok) {
+              sourceUsed = `${fetched.method}+search`;
+              sourceUrl = fetched.sourceUrl;
+              sourceText = fetched.text;
+            }
+          }
+          if (!sourceText) {
+            sourceUsed = 'web_search_snippets';
+            sourceUrl = searchRes.results[0]?.url || null;
+            sourceText = searchRes.results.map((r) => `[Source: ${r.url}]\n${r.title}\n${r.content || ''}`).join('\n\n');
+          }
+        } else {
+          warnings.push(searchRes.error || 'Nessun risultato dal web search');
+        }
+      }
+
+      // Run LLM extraction if we have text + unified key
+      const llmByModel = new Map();
+      let llmModelUsed = null;
+      if (sourceText && unifiedKey) {
+        const ext = await runLimitsExtractionLlm(unifiedKey, modelFilter, platform, prov.models, sourceText, sourceUrl);
+        if (ext.ok) {
+          llmModelUsed = ext.modelUsed;
+          for (const p of ext.proposals) {
+            if (p?.modelId) llmByModel.set(String(p.modelId), p);
+          }
+        } else {
+          warnings.push(`Estrazione LLM fallita: ${ext.error}`);
+        }
+      }
+
+      // Merge current model rows + deterministic public API + LLM extraction into reviewable proposals
+      const proposals = [];
+      const toVerify = [];
+      for (const m of prov.models) {
+        const pub = structuredSpecs.get(m.modelId) || null;
+        const llm = llmByModel.get(m.modelId) || null;
+        if (!pub && !llm) continue;
+
+        const toIntOrNull = (v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null);
+        const toBoolOrNull = (v) => (typeof v === 'boolean' ? v : null);
+
+        const proposed = {
+          rpmLimit: toIntOrNull(llm?.rpmLimit),
+          rpdLimit: toIntOrNull(llm?.rpdLimit),
+          tpmLimit: toIntOrNull(llm?.tpmLimit),
+          tpdLimit: toIntOrNull(llm?.tpdLimit),
+          contextWindow: pub?.contextWindow ?? toIntOrNull(llm?.contextWindow),
+          supportsTools: pub?.supportsTools !== undefined ? pub.supportsTools : toBoolOrNull(llm?.supportsTools),
+          supportsVision: pub?.supportsVision !== undefined ? pub.supportsVision : toBoolOrNull(llm?.supportsVision),
+        };
+        const proposedDiff = {};
+        for (const f of EDITABLE_LIMIT_FIELDS) {
+          if (proposed[f] !== null && proposed[f] !== m[f]) {
+            proposedDiff[f] = proposed[f];
+          }
+        }
+        const item = {
+          modelDbId: m.modelDbId,
+          platform: m.platform,
+          modelId: m.modelId,
+          displayName: m.displayName,
+          current: {
+            rpmLimit: m.rpmLimit, rpdLimit: m.rpdLimit, tpmLimit: m.tpmLimit, tpdLimit: m.tpdLimit,
+            contextWindow: m.contextWindow, supportsTools: m.supportsTools, supportsVision: m.supportsVision,
+          },
+          proposed,
+          hasDiff: Object.keys(proposedDiff).length > 0,
+          changedFields: Object.keys(proposedDiff),
+          tierFound: llm?.tierFound || (pub ? 'public_api' : 'not_listed'),
+          scope: llm?.scope || 'unknown',
+          sourceUrl: llm?.sourceUrl || pub?.sourceUrl || sourceUrl || null,
+          quote: llm?.quote || (pub ? `Official public API (${pub.sourceUrl})` : null),
+          warning: llm?.warning || null,
+          structuredApplied: Boolean(pub),
+          decisionCheck: null,
+        };
+        proposals.push(item);
+        if (useDecision && item.hasDiff && llm && sourceText && getAdminStatus(authUser).connected) {
+          toVerify.push({ item, modelRow: m });
+        }
+      }
+
+      if (toVerify.length > 0) {
+        const CONCURRENCY = 3;
+        let nextIdx = 0;
+        let decisionSessionExpired = false;
+        const worker = async () => {
+          while (nextIdx < toVerify.length && !decisionSessionExpired) {
+            const { item, modelRow } = toVerify[nextIdx++];
+            const dc = await runDecisionVerification(authUser, decisionModel, sourceText, modelRow, item);
+            if (dc?.error) {
+              warnings.push(`Verifica Decision fallita (${item.modelId}): ${dc.error}`);
+              if (dc.adminSessionExpired) decisionSessionExpired = true;
+              item.decisionCheck = null;
+            } else {
+              item.decisionCheck = dc;
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, toVerify.length) }, () => worker()));
+      }
+
+      if (proposals.length === 0 && warnings.length === 0) {
+        warnings.push('Nessuna proposta estratta per i modelli attivi di questo provider.');
+      }
+
+      sendJson(200, {
+        platform,
+        sourceUsed: sourceUsed || (structuredSpecs.size > 0 ? 'public_api' : 'none'),
+        sourceUrl: sourceUrl || (structuredSpecs.size > 0 ? `https://${platform === 'openrouter' ? 'openrouter.ai' : 'api.sambanova.ai'}/api/v1/models` : null),
+        modelUsed: llmModelUsed,
+        decisionUsed: useDecision,
+        warnings,
+        proposals,
+      });
+    })().catch((err) => {
+      const code = err?.statusCode || 500;
+      sendJson(code, { error: err?.statusCode ? err.message : 'Errore durante analisi limiti', details: err?.details || err?.message });
     });
     return;
   }
@@ -4825,7 +5230,7 @@ const server = http.createServer((req, res) => {
       const dbModels = dbData.tokenUsage?.models || [];
       const { snapshot, stale, error } = await ensureBenchmarksSnapshot(true);
       const payload = matchModelsWithBenchmarks(dbModels, snapshot);
-      sendJson(error && !snapshot ? 502 : 200, { ...payload, stale, error, connected: dbData.connected });
+      sendJson(error && !snapshot ? 502 : 200, { ...payload, stale, error, connected: dbData.connected, adminStatus: getAdminStatus(authUser) });
     })().catch((err) => sendJson(500, { error: 'Errore aggiornamento benchmarks', details: err.message }));
     return;
   }
@@ -4852,7 +5257,6 @@ if (isMainModule) {
 export {
   computeTokenUsage,
   computeAnalytics,
-  parseBudget,
   effectiveMonthlyBudget,
   effectiveDailyBudget,
   pacificMidnight,
@@ -4863,4 +5267,5 @@ export {
   buildBenchmarksSnapshot,
   matchModelsWithBenchmarks,
   sanitizeModelPatchPayload,
+  isSafeExternalHttpUrl,
 };
