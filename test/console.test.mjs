@@ -104,8 +104,10 @@ assert.ok(toggleThemeBlock.includes('renderLimitsProviders'), 'toggleTheme must 
 assert.ok(
   /function\s+autoSizeLimitsPaste\s*\(/.test(html)
     && html.includes('autoSizeLimitsPaste(this)')
-    && html.includes('autoSizeLimitsPaste(el)'),
-  'autoSizeLimitsPaste must be defined and used in public/index.html',
+    && html.includes('autoSizeLimitsPaste(el)')
+    && /function\s+saveProviderManualText\s*\(/.test(html)
+    && html.includes('Salva testo'),
+  'autoSizeLimitsPaste and persistent Salva testo must be defined and used in public/index.html',
 );
 assert.ok(
   html.includes('+ Aggiungi URL') && html.includes('addLimitsUrlRow('),
@@ -1161,6 +1163,48 @@ try {
       }),
     });
     assert.equal(ssrfMultiRes.status, 400, 'SSRF URL inside urls array must return 400');
+
+    // Save manualText independently while preserving existing savedUrls, and vice versa
+    const saveUrlKeepTextRes = await fetch(`${base}/api/limits/sources`, {
+      method: 'PUT',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: 'custom:group:inception-labs',
+        urls: ['https://docs.inceptionlabs.ai/limits'],
+      }),
+    });
+    assert.equal(saveUrlKeepTextRes.status, 200);
+    const saveTextRes = await fetch(`${base}/api/limits/sources`, {
+      method: 'PUT',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: 'custom:group:inception-labs',
+        manualText: 'mercury-2 | 30 RPM | 200 RPD | 50K TPM',
+      }),
+    });
+    assert.equal(saveTextRes.status, 200);
+    const limWithTextJson = await (await fetch(`${base}/api/limits`, { headers: hdr })).json();
+    const incProvWithText = limWithTextJson.providers.find((p) => p.platform === 'custom:group:inception-labs');
+    assert.equal(incProvWithText.savedManualText, 'mercury-2 | 30 RPM | 200 RPD | 50K TPM');
+    assert.deepEqual(incProvWithText.savedUrls, ['https://docs.inceptionlabs.ai/limits'], 'Saving manualText must preserve savedUrls');
+
+    const tooLongTextRes = await fetch(`${base}/api/limits/sources`, {
+      method: 'PUT',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'custom:group:inception-labs', manualText: 'x'.repeat(100_001) }),
+    });
+    assert.equal(tooLongTextRes.status, 400, 'manualText > 100k chars must return 400');
+
+    const clearTextOnlyRes = await fetch(`${base}/api/limits/sources`, {
+      method: 'PUT',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'custom:group:inception-labs', manualText: '' }),
+    });
+    assert.equal(clearTextOnlyRes.status, 200);
+    const limAfterTextClear = await (await fetch(`${base}/api/limits`, { headers: hdr })).json();
+    const incAfterTextClear = limAfterTextClear.providers.find((p) => p.platform === 'custom:group:inception-labs');
+    assert.equal(incAfterTextClear.savedManualText, '');
+    assert.deepEqual(incAfterTextClear.savedUrls, ['https://docs.inceptionlabs.ai/limits'], 'Clearing manualText must preserve savedUrls');
 
     const deleteMultiRes = await fetch(`${base}/api/limits/sources`, {
       method: 'PUT',

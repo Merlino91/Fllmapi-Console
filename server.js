@@ -1298,6 +1298,7 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
     const overrideCount = models.filter((m) => m.overrideFields.length > 0).length;
     const src = sourcesMap[providerKey] ?? (providerKey === 'custom' ? sourcesMap.custom : undefined);
     const savedUrls = normalizeSavedUrls(src);
+    const savedManualText = typeof src?.manualText === 'string' ? src.manualText : '';
     return {
       platform: providerKey,
       rawPlatform,
@@ -1320,6 +1321,7 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       savedUrls,
       savedUrl: savedUrls[0] || '',
       savedUrlUpdatedAt: src?.updatedAt || null,
+      savedManualText,
       supportsPublicApi: rawPlatform === 'openrouter' || rawPlatform === 'sambanova',
       models,
     };
@@ -5550,44 +5552,82 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // 7g. Save/delete manual priority documentation URLs per provider (provider-sources.json, never writes SQLite)
+  // 7g. Save/delete manual priority documentation URLs & pasted text per provider (provider-sources.json, never writes SQLite)
   if (req.method === 'PUT' && url.pathname === '/api/limits/sources') {
     (async () => {
-      const body = await readJsonBody(req, { maxBytes: 64_000 });
+      const body = await readJsonBody(req, { maxBytes: 250_000 });
       const plat = String(body.platform || '').trim().toLowerCase();
       if (!plat || !/^[a-z0-9][a-z0-9_.:-]{0,119}$/.test(plat)) {
         sendJson(400, { error: 'Provider non valido' });
         return;
       }
-      const rawUrls = Array.isArray(body.urls)
-        ? body.urls
-        : (typeof body.url === 'string' ? [body.url] : []);
-      const seen = new Set();
-      const cleanUrls = [];
-      for (const item of rawUrls) {
-        const u = String(item || '').trim();
-        if (!u || seen.has(u)) continue;
-        seen.add(u);
-        cleanUrls.push(u);
-      }
-      if (cleanUrls.length > MAX_PROVIDER_DOC_URLS) {
-        sendJson(400, { error: `Massimo ${MAX_PROVIDER_DOC_URLS} URL per provider` });
-        return;
-      }
-      for (const u of cleanUrls) {
-        if (!isSafeExternalHttpUrl(u)) {
-          sendJson(400, { error: `URL non valido (richiesto http/https pubblico): ${u}` });
+      const sources = getProviderSources();
+      const existing = sources[plat] && typeof sources[plat] === 'object' ? sources[plat] : {};
+      const hasUrlsField = Object.prototype.hasOwnProperty.call(body, 'urls') || Object.prototype.hasOwnProperty.call(body, 'url');
+      const hasManualTextField = Object.prototype.hasOwnProperty.call(body, 'manualText');
+
+      let cleanUrls = normalizeSavedUrls(existing);
+      if (hasUrlsField) {
+        const rawUrls = Array.isArray(body.urls)
+          ? body.urls
+          : (typeof body.url === 'string' ? [body.url] : []);
+        const seen = new Set();
+        cleanUrls = [];
+        for (const item of rawUrls) {
+          const u = String(item || '').trim();
+          if (!u || seen.has(u)) continue;
+          seen.add(u);
+          cleanUrls.push(u);
+        }
+        if (cleanUrls.length > MAX_PROVIDER_DOC_URLS) {
+          sendJson(400, { error: `Massimo ${MAX_PROVIDER_DOC_URLS} URL per provider` });
           return;
         }
+        for (const u of cleanUrls) {
+          if (!isSafeExternalHttpUrl(u)) {
+            sendJson(400, { error: `URL non valido (richiesto http/https pubblico): ${u}` });
+            return;
+          }
+        }
       }
-      const sources = getProviderSources();
-      if (cleanUrls.length === 0) {
+
+      let cleanText = typeof existing.manualText === 'string' ? existing.manualText : '';
+      if (hasManualTextField) {
+        if (body.manualText === null) {
+          cleanText = '';
+        } else if (typeof body.manualText !== 'string') {
+          sendJson(400, { error: 'Campo `manualText` deve essere testo o null' });
+          return;
+        } else {
+          cleanText = body.manualText.trim();
+          if (cleanText.length > 100_000) {
+            sendJson(400, { error: 'Testo troppo lungo (massimo 100.000 caratteri)' });
+            return;
+          }
+        }
+      }
+
+      if (cleanUrls.length === 0 && !cleanText) {
         delete sources[plat];
       } else {
-        sources[plat] = { urls: cleanUrls, url: cleanUrls[0], updatedAt: new Date().toISOString() };
+        const nextEntry = { updatedAt: new Date().toISOString() };
+        if (cleanUrls.length > 0) {
+          nextEntry.urls = cleanUrls;
+          nextEntry.url = cleanUrls[0];
+        }
+        if (cleanText) {
+          nextEntry.manualText = cleanText;
+        }
+        sources[plat] = nextEntry;
       }
       saveProviderSources(sources);
-      sendJson(200, { success: true, platform: plat, urls: cleanUrls, url: cleanUrls[0] || '' });
+      sendJson(200, {
+        success: true,
+        platform: plat,
+        urls: cleanUrls,
+        url: cleanUrls[0] || '',
+        manualText: cleanText,
+      });
     })().catch((err) => {
       const code = err?.statusCode || 400;
       sendJson(code, { error: err?.message || 'JSON non valido', ...(err?.details ? { details: err.details } : {}) });
@@ -5622,7 +5662,9 @@ const server = http.createServer((req, res) => {
       const modelFilter = input.model ? String(input.model).trim() : 'auto';
       const useDecision = Boolean(input.useDecision);
       const decisionModel = input.decisionModel ? String(input.decisionModel).trim() : 'auto';
-      const pastedText = typeof input.pastedText === 'string' ? input.pastedText.trim().slice(0, 100_000) : '';
+      const pastedText = typeof input.pastedText === 'string'
+        ? input.pastedText.trim().slice(0, 100_000)
+        : (typeof prov.savedManualText === 'string' ? prov.savedManualText.trim().slice(0, 100_000) : '');
       let targetUrls = [];
       if (Array.isArray(input.customUrls)) {
         const seen = new Set();
