@@ -589,52 +589,110 @@
 
       <!-- ==================== TAB: SYNC LIMITI (PROPOSE -> REVIEW -> APPLY) ==================== -->
       <div id="tab-limits" role="tabpanel" aria-labelledby="nav-tab-limits" class="hidden space-y-6">
-        <div class="flex flex-wrap items-end justify-between gap-4 pb-6 border-b">
-          <div class="min-w-0">
+        <div class="flex flex-wrap lg:flex-nowrap items-end justify-between gap-4 pb-6 border-b">
+          <div class="min-w-0 max-w-3xl">
             <h1 class="text-2xl font-semibold tracking-tight">Sync Limiti &amp; Capacità</h1>
-            <p class="text-sm text-muted-foreground mt-1">Confronta e aggiorna <span class="font-mono text-foreground">RPM / RPD / TPM / TPD / Contesto / Strumenti / Visione</span> per singolo provider + modello. Nessuna modifica viene applicata senza conferma.</p>
+            <p class="text-sm text-muted-foreground mt-1">Confronta e aggiorna <span class="font-mono text-foreground">RPM / RPD / TPM / TPD / Contesto / Strumenti / Visione</span> per tutti i provider del catalogo, anche prima di inserire una chiave API. Nessuna modifica viene applicata senza conferma.</p>
           </div>
           <div id="limits-admin-badge" class="rounded-4xl border px-2.5 py-1 text-[11px] font-mono text-muted-foreground whitespace-nowrap shrink-0">Sola lettura</div>
         </div>
 
-        <!-- Global Extractor & Decision Verifier Bar -->
-        <section class="rounded-3xl border bg-card p-4 flex flex-wrap items-center justify-between gap-4">
-          <div class="flex flex-wrap items-center gap-4 min-w-0">
-            <label class="flex flex-col gap-1 text-[11px] text-muted-foreground">
-              <span>Modello estrattore</span>
-              <select id="limits-model-select" onchange="setLimitsExtractorModel(this.value)"
-                class="h-8 min-w-[200px] rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring">
-                <option value="auto">auto</option>
-              </select>
-            </label>
-
-            <div class="flex items-end gap-3">
-              <label class="inline-flex items-center gap-2 h-8 text-xs text-muted-foreground cursor-pointer select-none">
-                <button type="button" id="limits-decision-switch" role="switch" aria-checked="false" onclick="toggleLimitsUseDecision()"
-                  class="relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer bg-muted border-border"
-                  aria-label="Attiva verifica aggiuntiva con Decision model">
-                  <span id="limits-decision-thumb" class="pointer-events-none block size-4 rounded-full bg-foreground transition-transform translate-x-0.5 mt-0.5"></span>
-                </button>
-                <span>Verifica Decision</span>
-              </label>
-              <label class="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                <span>Decision model</span>
-                <select id="limits-decision-select" disabled onchange="setLimitsDecisionModel(this.value)"
-                  class="h-8 min-w-[185px] rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-45 disabled:cursor-not-allowed">
-                  <option value="auto">auto</option>
-                </select>
-              </label>
+        <!-- 4 KPI Summary Strip (classic Console style) -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="rounded-3xl border bg-card px-4 py-3 flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-[11px] text-muted-foreground uppercase tracking-wider">Provider Catalogo</div>
+              <div class="text-xl font-semibold tabular-nums mt-1 font-mono" id="limits-kpi-providers">-</div>
+              <div class="text-[11px] text-muted-foreground tabular-nums truncate" id="limits-kpi-providers-sub">- con chiave · - senza</div>
+            </div>
+            <div class="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+              <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>
             </div>
           </div>
 
-          <button type="button" id="limits-undo-btn" onclick="undoLastLimitsApply()"
-            class="hidden h-8 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-card px-3 text-xs font-medium text-amber-700 dark:text-amber-400 hover:bg-muted transition-colors cursor-pointer whitespace-nowrap">
-            Annulla ultima applicazione
-          </button>
+          <div class="rounded-3xl border bg-card px-4 py-3 flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-[11px] text-muted-foreground uppercase tracking-wider">Modelli Catalogo</div>
+              <div class="text-xl font-semibold tabular-nums mt-1 font-mono" id="limits-kpi-models">-</div>
+              <div class="text-[11px] text-muted-foreground tabular-nums truncate" id="limits-kpi-models-sub">- attivi nel menu</div>
+            </div>
+            <div class="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+              <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+            </div>
+          </div>
+
+          <div class="rounded-3xl border bg-card px-4 py-3 flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-[11px] text-muted-foreground uppercase tracking-wider">Senza Limiti</div>
+              <div class="text-xl font-semibold tabular-nums mt-1 font-mono" id="limits-kpi-missing">-</div>
+              <div class="text-[11px] text-muted-foreground tabular-nums truncate" id="limits-kpi-missing-sub">modelli privi di RPM/RPD/TPM/TPD</div>
+            </div>
+            <div class="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+              <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+            </div>
+          </div>
+
+          <div class="rounded-3xl border bg-card px-4 py-3 flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-[11px] text-muted-foreground uppercase tracking-wider">Override Locali</div>
+              <div class="text-xl font-semibold tabular-nums mt-1 font-mono" id="limits-kpi-overrides">-</div>
+              <div class="text-[11px] text-muted-foreground tabular-nums truncate" id="limits-kpi-overrides-sub">modifiche manuali attive</div>
+            </div>
+            <div class="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+              <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/></svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- Global Extractor & Decision Verifier Card -->
+        <section class="rounded-3xl border bg-card overflow-hidden">
+          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <h2 class="flex items-center gap-2 text-sm font-medium">
+                <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>
+                Motore di Estrazione
+              </h2>
+              <span id="limits-extractor-count" class="rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">0 attivi</span>
+            </div>
+            <button type="button" id="limits-undo-btn" onclick="undoLastLimitsApply()"
+              class="hidden h-7 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-card px-2.5 text-[11px] font-medium text-amber-700 dark:text-amber-400 hover:bg-muted transition-colors cursor-pointer whitespace-nowrap">
+              Annulla ultima applicazione
+            </button>
+          </div>
+          <div class="p-4 flex flex-wrap items-end justify-between gap-4">
+            <div class="flex flex-wrap items-end gap-4 min-w-0">
+              <label class="flex flex-col gap-1 text-[11px] text-muted-foreground">
+                <span>Modello estrattore <span class="opacity-75">(solo attivi in catena)</span></span>
+                <select id="limits-model-select" onchange="setLimitsExtractorModel(this.value)"
+                  class="h-8 min-w-[220px] rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring">
+                  <option value="auto">auto</option>
+                </select>
+              </label>
+
+              <div class="flex flex-wrap items-end gap-3">
+                <label class="inline-flex items-center gap-2 h-8 text-xs text-muted-foreground cursor-pointer select-none">
+                  <button type="button" id="limits-decision-switch" role="switch" aria-checked="false" onclick="toggleLimitsUseDecision()"
+                    class="relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer bg-muted border-border"
+                    aria-label="Attiva verifica aggiuntiva con Decision model">
+                    <span id="limits-decision-thumb" class="pointer-events-none block size-4 rounded-full bg-foreground transition-transform translate-x-0.5 mt-0.5"></span>
+                  </button>
+                  <span>Verifica Decision</span>
+                </label>
+                <label class="flex flex-col gap-1 text-[11px] text-muted-foreground">
+                  <span>Decision model</span>
+                  <select id="limits-decision-select" disabled onchange="setLimitsDecisionModel(this.value)"
+                    class="h-8 min-w-[190px] rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-45 disabled:cursor-not-allowed">
+                    <option value="auto">auto</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <span class="text-[11px] text-muted-foreground">I modelli spenti, ritirati o senza chiave attiva sono esclusi dal menu.</span>
+          </div>
         </section>
 
         <!-- Human Review / Diff Editor Panel (shown after Analizza) -->
-        <section id="limits-review-section" class="hidden rounded-3xl border bg-card overflow-hidden">
+        <section id="limits-review-section" class="hidden scroll-mt-20 rounded-3xl border bg-card overflow-hidden">
           <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -675,9 +733,35 @@
           </div>
         </section>
 
-        <!-- Expandable Providers List -->
-        <section class="space-y-3" id="limits-providers-list">
-          <div class="rounded-3xl border bg-card p-6 text-center text-sm text-muted-foreground">Caricamento inventario provider e modelli...</div>
+        <!-- Unified Catalog Providers Card (classic Console style) -->
+        <section class="rounded-3xl border bg-card overflow-hidden">
+          <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <h2 class="flex items-center gap-2 text-sm font-medium">
+                <svg class="size-4 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+                Catalogo Provider &amp; Modelli
+              </h2>
+              <span id="limits-providers-count" class="rounded-4xl border px-2 py-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">0</span>
+            </div>
+            <div class="inline-flex flex-wrap gap-1 rounded-xl border p-0.5 bg-background/50" role="group" aria-label="Filtro provider">
+              <button type="button" aria-pressed="true" class="limits-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium" data-lfilter="all" onclick="setLimitsFilter('all')">Tutti</button>
+              <button type="button" aria-pressed="false" class="limits-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-lfilter="active" onclick="setLimitsFilter('active')">Con chiave</button>
+              <button type="button" aria-pressed="false" class="limits-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-lfilter="no_key" onclick="setLimitsFilter('no_key')">Senza chiave</button>
+              <button type="button" aria-pressed="false" class="limits-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-lfilter="missing_limits" onclick="setLimitsFilter('missing_limits')">Senza limiti</button>
+              <button type="button" aria-pressed="false" class="limits-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted" data-lfilter="overrides" onclick="setLimitsFilter('overrides')">Con override</button>
+            </div>
+          </div>
+
+          <div class="px-4 py-2.5 border-b bg-muted/20 flex flex-wrap items-center justify-between gap-2">
+            <input type="search" id="limits-search-input" placeholder="Filtra provider o modello..." aria-label="Cerca provider o modello nel catalogo"
+              oninput="onLimitsSearchInput(this.value)"
+              class="h-7 w-full sm:w-64 rounded-lg border bg-background px-2.5 text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+            <span class="text-[11px] text-muted-foreground">Include provider senza chiave o disattivati per valutare i limiti gratuiti prima di iscriverti.</span>
+          </div>
+
+          <div id="limits-providers-list" class="divide-y">
+            <div class="p-6 text-center text-sm text-muted-foreground">Caricamento inventario provider e modelli...</div>
+          </div>
         </section>
       </div>
 
@@ -3710,11 +3794,34 @@
     let limitsUseDecision = localStorage.getItem('fllm_console_limits_use_decision') === '1';
     let limitsDecisionModel = localStorage.getItem('fllm_console_limits_decision_model') || 'auto';
     let limitsDecisionModelsList = [];
+    let limitsFilter = 'all';
+    let limitsSearchQuery = '';
     const expandedLimitsProviders = new Set();
     const limitsPasteDrafts = new Map();
     const limitsUrlDrafts = new Map();
     let currentLimitsReview = null;
     let lastLimitsRollback = null;
+    const limitsNumFmt = new Intl.NumberFormat('it-IT', { useGrouping: 'always' });
+
+    function formatLimitsNum(val) {
+      return limitsNumFmt.format(Number(val));
+    }
+
+    function setLimitsFilter(filter) {
+      limitsFilter = filter || 'all';
+      document.querySelectorAll('.limits-filter-btn').forEach((btn) => {
+        const active = btn.dataset.lfilter === limitsFilter;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = 'limits-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer ' +
+          (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
+      });
+      renderLimitsProviders();
+    }
+
+    function onLimitsSearchInput(val) {
+      limitsSearchQuery = String(val || '').trim().toLowerCase();
+      renderLimitsProviders();
+    }
 
     function updateLimitsDecisionUi() {
       const sw = document.getElementById('limits-decision-switch');
@@ -3832,7 +3939,7 @@
       }
       if (val == null) return '<span class="text-muted-foreground/40 font-mono">—</span>';
       const dot = isOverridden ? '<span class="inline-block size-1.5 rounded-full bg-emerald-500 ml-1" title="Override locale"></span>' : '';
-      return `<span class="font-mono text-foreground">${new Intl.NumberFormat('it-IT').format(val)}${dot}</span>`;
+      return `<span class="font-mono text-foreground">${formatLimitsNum(val)}${dot}</span>`;
     }
 
     function renderLimitsProviders() {
@@ -3849,18 +3956,68 @@
         undoBtn.classList.toggle('inline-flex', Boolean(lastLimitsRollback && lastLimitsRollback.items?.length));
       }
 
+      const allProviders = Array.isArray(lastLimitsPayload?.providers) ? lastLimitsPayload.providers : [];
+      const dropdownModels = Array.isArray(lastLimitsPayload?.modelsForDropdown) ? lastLimitsPayload.modelsForDropdown : [];
+      const sum = lastLimitsPayload?.summary || {
+        totalProviders: allProviders.length,
+        activeKeyProviders: allProviders.filter((p) => p.keyStatus === 'active').length,
+        disabledKeyProviders: allProviders.filter((p) => p.keyStatus === 'disabled').length,
+        missingKeyProviders: allProviders.filter((p) => p.keyStatus === 'missing').length,
+        totalModels: allProviders.reduce((s, p) => s + p.modelCount, 0),
+        missingLimitsModels: allProviders.reduce((s, p) => s + p.missingLimitsCount, 0),
+        overrideModels: allProviders.reduce((s, p) => s + p.overrideCount, 0),
+        dropdownModelsCount: dropdownModels.length,
+      };
+      const noKeyProvidersCount = (sum.disabledKeyProviders || 0) + (sum.missingKeyProviders || 0);
+
+      const setTxt = (id, text) => { const el = document.getElementById(id); if (el) el.innerText = text; };
+      setTxt('limits-kpi-providers', formatLimitsNum(sum.totalProviders));
+      setTxt('limits-kpi-providers-sub', `${formatLimitsNum(sum.activeKeyProviders)} con chiave · ${formatLimitsNum(noKeyProvidersCount)} senza`);
+      setTxt('limits-kpi-models', formatLimitsNum(sum.totalModels));
+      setTxt('limits-kpi-models-sub', `${formatLimitsNum(dropdownModels.length)} attivi nel menu`);
+      setTxt('limits-kpi-missing', formatLimitsNum(sum.missingLimitsModels));
+      setTxt('limits-kpi-missing-sub', `su ${formatLimitsNum(sum.totalModels)} modelli in catalogo`);
+      setTxt('limits-kpi-overrides', formatLimitsNum(sum.overrideModels));
+      setTxt('limits-extractor-count', `${formatLimitsNum(dropdownModels.length)} attiv${dropdownModels.length === 1 ? 'o' : 'i'} in catena`);
+
       const modelSel = document.getElementById('limits-model-select');
       if (modelSel && lastLimitsPayload?.modelsForDropdown) {
-        const opts = ['auto', ...lastLimitsPayload.modelsForDropdown];
+        const opts = ['auto', ...dropdownModels];
         modelSel.innerHTML = opts.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join('');
         modelSel.value = opts.includes(limitsExtractorModel) ? limitsExtractorModel : 'auto';
       }
 
       const container = document.getElementById('limits-providers-list');
+      const countEl = document.getElementById('limits-providers-count');
       if (!container) return;
-      const providers = Array.isArray(lastLimitsPayload?.providers) ? lastLimitsPayload.providers : [];
+
+      const q = limitsSearchQuery;
+      const providers = allProviders.filter((p) => {
+        if (limitsFilter === 'active' && p.keyStatus !== 'active') return false;
+        if (limitsFilter === 'no_key' && p.keyStatus === 'active') return false;
+        if (limitsFilter === 'missing_limits' && !(p.missingLimitsCount > 0)) return false;
+        if (limitsFilter === 'overrides' && !(p.overrideCount > 0)) return false;
+        if (q) {
+          const nameMatch = p.platform.toLowerCase().includes(q) || shortProviderName(p.platform).toLowerCase().includes(q);
+          const modelMatch = Array.isArray(p.models) && p.models.some((m) =>
+            m.modelId.toLowerCase().includes(q) || m.displayName.toLowerCase().includes(q),
+          );
+          if (!nameMatch && !modelMatch) return false;
+        }
+        return true;
+      });
+
+      if (countEl) {
+        countEl.innerText = providers.length === allProviders.length
+          ? formatLimitsNum(allProviders.length)
+          : `${formatLimitsNum(providers.length)} / ${formatLimitsNum(allProviders.length)}`;
+      }
+
       if (providers.length === 0) {
-        container.innerHTML = '<div class="rounded-3xl border bg-card p-6 text-center text-sm text-muted-foreground">Nessun provider attivo con modelli trovato nel database.</div>';
+        const emptyMsg = allProviders.length === 0
+          ? 'Nessun provider con modelli trovato nel database.'
+          : 'Nessun provider corrisponde ai filtri selezionati.';
+        container.innerHTML = `<div class="p-6 text-center text-sm text-muted-foreground">${emptyMsg}</div>`;
         return;
       }
 
@@ -3869,11 +4026,20 @@
         const isOpen = expandedLimitsProviders.has(p.platform);
         const draftUrl = limitsUrlDrafts.has(p.platform) ? limitsUrlDrafts.get(p.platform) : (p.savedUrl || '');
         const draftPaste = limitsPasteDrafts.get(p.platform) || '';
+        let keyBadge = '';
+        if (p.keyStatus === 'active') {
+          const lbl = p.activeKeys > 1 ? `${p.activeKeys} chiavi` : 'con chiave';
+          keyBadge = `<span class="rounded-4xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[10px] font-mono">${lbl}</span>`;
+        } else if (p.keyStatus === 'disabled') {
+          keyBadge = '<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-2 py-0.5 text-[10px] font-mono">chiave disattivata</span>';
+        } else {
+          keyBadge = '<span class="rounded-4xl border bg-muted/40 px-2 py-0.5 text-[10px] font-mono text-muted-foreground">senza chiave</span>';
+        }
         const missBadge = p.missingLimitsCount > 0
-          ? `<span class="rounded-4xl bg-amber-500/15 text-amber-700 dark:text-amber-400 px-2 py-0.5 text-[10px] font-mono">${p.missingLimitsCount} senza limiti</span>`
+          ? `<span class="rounded-4xl bg-amber-500/10 text-amber-700 dark:text-amber-400 px-2 py-0.5 text-[10px] font-mono">${formatLimitsNum(p.missingLimitsCount)} senza limiti</span>`
           : '';
         const ovBadge = p.overrideCount > 0
-          ? `<span class="rounded-4xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[10px] font-mono">${p.overrideCount} override</span>`
+          ? `<span class="rounded-4xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-[10px] font-mono">${formatLimitsNum(p.overrideCount)} override</span>`
           : '';
         const apiBadge = p.supportsPublicApi
           ? '<span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground" title="Supporta sync deterministico da API pubblica /models (context, tools, vision)">API pubblica</span>'
@@ -3899,11 +4065,19 @@
                   ? `Ripristina i valori originali del catalogo per: ${m.resettableFields.join(', ')}`
                   : adminDisabledReason())
               : 'Nessun override locale con default di catalogo salvato';
+            const stateHint = m.isRetired
+              ? '<span class="rounded-4xl bg-destructive/10 text-destructive px-1.5 py-0.2 text-[9px] font-mono shrink-0">ritirato</span>'
+              : (p.keyStatus === 'active' && m.inChain === false)
+                ? '<span class="rounded-4xl border px-1.5 py-0.2 text-[9px] font-mono text-muted-foreground shrink-0">fuori catena</span>'
+                : '';
             return `
               <tr class="hover:bg-muted/30 transition-colors">
                 <td class="py-2 pl-3 pr-2 cursor-help" title="${escapeHtml(tip)}">
-                  <div class="font-medium text-foreground truncate max-w-[230px]">${escapeHtml(m.displayName)}</div>
-                  <div class="text-[10px] font-mono text-muted-foreground truncate max-w-[230px]">${escapeHtml(m.modelId)}</div>
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="font-medium text-foreground truncate max-w-[230px]">${escapeHtml(m.displayName)}</span>
+                    ${stateHint}
+                  </div>
+                  <div class="text-[10px] font-mono text-muted-foreground truncate max-w-[260px]">${escapeHtml(m.modelId)}</div>
                 </td>
                 <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.rpmLimit, ovSet.has('rpmLimit'))}</td>
                 <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.rpdLimit, ovSet.has('rpdLimit'))}</td>
@@ -3924,7 +4098,7 @@
           }).join('');
 
           bodyHtml = `
-            <div class="border-t p-4 space-y-4">
+            <div class="border-t bg-muted/10 p-4 space-y-4">
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 <div class="space-y-1.5">
                   <label class="text-[11px] font-medium text-muted-foreground block">URL documentazione prioritaria (opzionale, salvato in provider-sources.json)</label>
@@ -3933,14 +4107,14 @@
                       oninput="onLimitsUrlDraft(${safePlatAttr}, this.value)"
                       class="h-8 flex-1 rounded-lg border bg-background px-2.5 text-xs font-mono placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-ring" />
                     <button type="button" onclick="saveProviderDocUrl(${safePlatAttr}, this)"
-                      class="inline-flex h-8 shrink-0 items-center rounded-lg border px-2.5 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer">
+                      class="inline-flex h-8 shrink-0 items-center rounded-lg border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer">
                       Salva URL
                     </button>
                   </div>
                 </div>
                 <div class="space-y-1.5">
-                  <label class="text-[11px] font-medium text-muted-foreground block">Testo incollato dalla tua dashboard (priorità massima, solo in memoria)</label>
-                  <textarea rows="2" placeholder="Incolla qui la tabella copiata da Google AI Studio / dashboard privata..."
+                  <label class="text-[11px] font-medium text-muted-foreground block">Testo incollato manualmente (priorità massima, solo in memoria)</label>
+                  <textarea rows="2" placeholder="Incolla qui il testo o la tabella copiata dalla pagina limiti o dalla dashboard di questo provider..."
                     oninput="onLimitsPasteDraft(${safePlatAttr}, this.value)"
                     class="w-full rounded-lg border bg-background px-2.5 py-1.5 text-xs font-mono placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-ring">${escapeHtml(draftPaste)}</textarea>
                 </div>
@@ -3954,7 +4128,7 @@
                 </button>
               </div>
 
-              <div class="overflow-x-auto rounded-2xl border">
+              <div class="overflow-x-auto rounded-2xl border bg-card">
                 <table class="w-full text-left text-xs tabular-nums">
                   <thead class="bg-muted/30 border-b text-muted-foreground font-medium text-[11px]">
                     <tr>
@@ -3976,19 +4150,19 @@
         }
 
         return `
-          <section class="rounded-3xl border bg-card overflow-hidden">
+          <div class="limits-provider-row">
             <button type="button" aria-expanded="${isOpen ? 'true' : 'false'}" onclick="toggleLimitsProvider(${safePlatAttr})"
               class="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-muted/30 transition-colors cursor-pointer">
               <div class="flex flex-wrap items-center gap-2 min-w-0">
                 <span class="size-2.5 rounded-xs shrink-0" style="background-color:${color}"></span>
                 <span class="text-sm font-medium">${escapeHtml(shortProviderName(p.platform))}</span>
-                <span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">${p.modelCount} modell${p.modelCount === 1 ? 'o' : 'i'}</span>
-                ${missBadge}${ovBadge}${apiBadge}${urlSavedBadge}
+                <span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">${formatLimitsNum(p.modelCount)} modell${p.modelCount === 1 ? 'o' : 'i'}</span>
+                ${keyBadge}${missBadge}${ovBadge}${apiBadge}${urlSavedBadge}
               </div>
-              <svg aria-hidden="true" class="size-4 text-muted-foreground transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              <svg aria-hidden="true" class="size-4 shrink-0 text-muted-foreground transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
             </button>
             ${bodyHtml}
-          </section>`;
+          </div>`;
       }).join('');
     }
 
@@ -4117,7 +4291,7 @@
             <input type="number" min="1" value="${val != null ? Number(val) : ''}" placeholder="—"
               onchange="updateLimitsReviewField(${idx}, '${field}', this.value, false)"
               class="h-6 w-[72px] rounded border ${changed ? 'border-emerald-500/60 bg-background font-semibold' : 'border-border bg-background/60'} px-1.5 text-right font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-ring" />
-            <span class="text-[9px] font-mono text-muted-foreground">${curVal != null ? new Intl.NumberFormat('it-IT').format(curVal) : '—'}</span>
+            <span class="text-[9px] font-mono text-muted-foreground">${curVal != null ? formatLimitsNum(curVal) : '—'}</span>
           </div>`;
       };
       const boolInput = (idx, field, val, curVal) => {

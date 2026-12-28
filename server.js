@@ -480,15 +480,82 @@ function sanitizeModelPatchPayload(raw) {
 }
 
 export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
-  const empty = { providers: [], modelsForDropdown: [] };
+  const empty = {
+    providers: [],
+    modelsForDropdown: [],
+    summary: {
+      totalProviders: 0,
+      activeKeyProviders: 0,
+      disabledKeyProviders: 0,
+      missingKeyProviders: 0,
+      totalModels: 0,
+      missingLimitsModels: 0,
+      overrideModels: 0,
+      dropdownModelsCount: 0,
+    },
+  };
   if (!db) return empty;
   const modelCols = getTableColumns(db, 'models');
   if (!modelCols.has('id') || !modelCols.has('platform') || !modelCols.has('model_id')) return empty;
 
-  let activePlatforms = null;
+  const keyCols = getTableColumns(db, 'api_keys');
+  const hasApiKeysTable = keyCols.has('platform');
+  const keyStatsByPlatform = new Map();
+  if (hasApiKeysTable) {
+    try {
+      const selKeyEnabled = keyCols.has('enabled') ? 'COALESCE(enabled, 0) AS enabled' : '1 AS enabled';
+      const selKeyStatus = keyCols.has('status') ? "LOWER(COALESCE(status, '')) AS status" : "'' AS status";
+      const keyRows = db.prepare(`SELECT platform, ${selKeyEnabled}, ${selKeyStatus} FROM api_keys`).all();
+      for (const kr of keyRows) {
+        const plat = String(kr.platform);
+        const st = keyStatsByPlatform.get(plat) || { totalKeys: 0, activeKeys: 0 };
+        st.totalKeys += 1;
+        if (Number(kr.enabled) === 1 && String(kr.status) !== 'invalid') {
+          st.activeKeys += 1;
+        }
+        keyStatsByPlatform.set(plat, st);
+      }
+    } catch {}
+  }
+
+  let hasChainTable = false;
+  const inChainModelDbIds = new Set();
   try {
-    const keyRows = db.prepare('SELECT DISTINCT platform FROM api_keys WHERE enabled = 1').all();
-    activePlatforms = new Set(keyRows.map((r) => String(r.platform)));
+    let activeProfileId = null;
+    let hasActiveProfile = false;
+    const settingsCols = getTableColumns(db, 'settings');
+    const profilesCols = getTableColumns(db, 'profiles');
+    if (settingsCols.has('key') && settingsCols.has('value') && profilesCols.has('id')) {
+      const settingRow = db.prepare("SELECT value FROM settings WHERE key = 'active_profile_id'").get();
+      activeProfileId = settingRow ? (parseInt(settingRow.value, 10) || null) : null;
+      if (activeProfileId) {
+        hasActiveProfile = Boolean(db.prepare('SELECT id FROM profiles WHERE id = ?').get(activeProfileId));
+      }
+    }
+    const pmCols = getTableColumns(db, 'profile_models');
+    const fcCols = getTableColumns(db, 'fallback_config');
+    if (hasActiveProfile && pmCols.has('profile_id') && pmCols.has('model_db_id') && pmCols.has('enabled')) {
+      hasChainTable = true;
+      for (const cr of db.prepare('SELECT model_db_id FROM profile_models WHERE profile_id = ? AND enabled = 1').all(activeProfileId)) {
+        inChainModelDbIds.add(Number(cr.model_db_id));
+      }
+    } else if (fcCols.has('model_db_id') && fcCols.has('enabled')) {
+      hasChainTable = true;
+      for (const cr of db.prepare('SELECT model_db_id FROM fallback_config WHERE enabled = 1').all()) {
+        inChainModelDbIds.add(Number(cr.model_db_id));
+      }
+    }
+  } catch {}
+
+  const retiredKeys = new Set();
+  try {
+    const tombCols = getTableColumns(db, 'catalog_model_tombstones');
+    if (tombCols.has('platform') && tombCols.has('model_id') && tombCols.has('source')) {
+      const whereKind = tombCols.has('kind') ? "kind = 'chat' AND " : '';
+      for (const tr of db.prepare(`SELECT platform, model_id FROM catalog_model_tombstones WHERE ${whereKind}source = 'upstream_eol'`).all()) {
+        retiredKeys.add(`${tr.platform}\0${tr.model_id}`);
+      }
+    }
   } catch {}
 
   const overrideByKey = new Map();
@@ -531,15 +598,18 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
   const dropdownSet = new Set();
   for (const r of rows) {
     const platform = String(r.platform);
-    if (activePlatforms && activePlatforms.size > 0 && !activePlatforms.has(platform)) continue;
     const modelId = String(r.model_id);
+    const modelDbId = Number(r.id);
+    const keyStats = keyStatsByPlatform.get(platform) || { totalKeys: 0, activeKeys: 0 };
+    const isRetired = retiredKeys.has(`${platform}\0${modelId}`);
+    const inChain = hasChainTable ? inChainModelDbIds.has(modelDbId) : true;
     const rawOv = overrideByKey.get(`${platform}\0${modelId}`) ?? r.overrides_json;
     const { overrideFields, catalogDefaults } = parseOverrideDetails(rawOv);
     const resettableFields = overrideFields.filter(
       (f) => EDITABLE_LIMIT_FIELDS.has(f) && Object.prototype.hasOwnProperty.call(catalogDefaults, f),
     );
     const modelItem = {
-      modelDbId: Number(r.id),
+      modelDbId,
       platform,
       modelId,
       displayName: String(r.display_name || modelId),
@@ -552,16 +622,30 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       contextWindow: r.context_window != null ? Number(r.context_window) : null,
       supportsTools: Boolean(r.supports_tools),
       supportsVision: Boolean(r.supports_vision),
+      inChain,
+      isRetired,
       overrideFields,
       catalogDefaults,
       resettableFields,
     };
     if (!byPlatform.has(platform)) byPlatform.set(platform, []);
     byPlatform.get(platform).push(modelItem);
-    dropdownSet.add(modelId);
+
+    // Extractor dropdown: ONLY servable models (active valid key, enabled in active chain, not EOL-retired)
+    const hasServableKey = hasApiKeysTable ? keyStats.activeKeys > 0 : true;
+    if (hasServableKey && inChain && !isRetired) {
+      dropdownSet.add(modelId);
+    }
   }
 
+  const statusOrder = { active: 0, disabled: 1, missing: 2 };
   const providers = Array.from(byPlatform.entries()).map(([platform, models]) => {
+    const keyStats = keyStatsByPlatform.get(platform) || { totalKeys: 0, activeKeys: 0 };
+    const keyStatus = keyStats.activeKeys > 0
+      ? 'active'
+      : keyStats.totalKeys > 0
+        ? 'disabled'
+        : 'missing';
     const missingLimitsCount = models.filter(
       (m) => m.rpmLimit == null && m.rpdLimit == null && m.tpmLimit == null && m.tpdLimit == null,
     ).length;
@@ -569,6 +653,10 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
     const src = sourcesMap[platform];
     return {
       platform,
+      keyStatus,
+      totalKeys: keyStats.totalKeys,
+      activeKeys: keyStats.activeKeys,
+      hasActiveKey: keyStats.activeKeys > 0,
       modelCount: models.length,
       missingLimitsCount,
       overrideCount,
@@ -577,12 +665,24 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       supportsPublicApi: platform === 'openrouter' || platform === 'sambanova',
       models,
     };
-  }).sort((a, b) => a.platform.localeCompare(b.platform));
+  }).sort((a, b) => {
+    const ordDiff = (statusOrder[a.keyStatus] ?? 9) - (statusOrder[b.keyStatus] ?? 9);
+    return ordDiff !== 0 ? ordDiff : a.platform.localeCompare(b.platform);
+  });
 
-  return {
-    providers,
-    modelsForDropdown: Array.from(dropdownSet).sort((a, b) => a.localeCompare(b)),
+  const modelsForDropdown = Array.from(dropdownSet).sort((a, b) => a.localeCompare(b));
+  const summary = {
+    totalProviders: providers.length,
+    activeKeyProviders: providers.filter((p) => p.keyStatus === 'active').length,
+    disabledKeyProviders: providers.filter((p) => p.keyStatus === 'disabled').length,
+    missingKeyProviders: providers.filter((p) => p.keyStatus === 'missing').length,
+    totalModels: providers.reduce((s, p) => s + p.modelCount, 0),
+    missingLimitsModels: providers.reduce((s, p) => s + p.missingLimitsCount, 0),
+    overrideModels: providers.reduce((s, p) => s + p.overrideCount, 0),
+    dropdownModelsCount: modelsForDropdown.length,
   };
+
+  return { providers, modelsForDropdown, summary };
 }
 
 function stripHtmlToText(html) {
@@ -4429,7 +4529,22 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && url.pathname === '/api/limits') {
     const db = getDbInstance();
     if (!db) {
-      sendJson(200, { connected: false, adminStatus: getAdminStatus(authUser), providers: [], modelsForDropdown: [] });
+      sendJson(200, {
+        connected: false,
+        adminStatus: getAdminStatus(authUser),
+        providers: [],
+        modelsForDropdown: [],
+        summary: {
+          totalProviders: 0,
+          activeKeyProviders: 0,
+          disabledKeyProviders: 0,
+          missingKeyProviders: 0,
+          totalModels: 0,
+          missingLimitsModels: 0,
+          overrideModels: 0,
+          dropdownModelsCount: 0,
+        },
+      });
       return;
     }
     try {

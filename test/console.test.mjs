@@ -62,10 +62,21 @@ assert.ok(
   html.includes('id="tab-limits"')
   && html.includes('id="limits-model-select"')
   && html.includes('id="limits-decision-switch"')
+  && html.includes('id="limits-search-input"')
+  && html.includes('data-lfilter="no_key"')
+  && html.includes('data-lfilter="active"')
+  && html.includes("useGrouping: 'always'")
+  && html.includes('scroll-mt-20')
   && html.includes('resetModelOverrides(')
   && html.includes('undoLastLimitsApply()')
   && html.includes('applySelectedProposals()'),
-  'Expected Sync Limiti controls, review editor, undo, and override reset',
+  'Expected Sync Limiti classic UI, filters, search, uniform grouping, review editor, undo, and override reset',
+);
+assert.ok(
+  html.includes('Incolla qui il testo o la tabella copiata dalla pagina limiti o dalla dashboard di questo provider')
+  && !html.slice(html.indexOf('id="tab-limits"'), html.indexOf('id="tab-rules"')).includes('Google AI Studio')
+  && !html.slice(html.indexOf('function renderLimitsProviders'), html.indexOf('async function runLimitsProposal')).includes('Google AI Studio'),
+  'Expected provider-neutral textarea placeholder without Google AI Studio',
 );
 const bareLightContrast = html.match(/(?<!dark:)text-(?:amber|emerald)-[34]00/g);
 assert.equal(bareLightContrast, null, `Unexpected bare dark-only text contrast classes: ${bareLightContrast}`);
@@ -395,6 +406,63 @@ try {
   assert.equal(snQs.unavailableReason, 'stale_observation');
   const ggQs = qs.entries.find((e) => e.platform === 'google');
   assert.equal(ggQs.unavailableReason, 'quota_not_reported');
+
+  // 3b. Verify computeLimitsInventory: ALL providers listed (active/disabled/missing) & dropdown ONLY servable active models
+  const limDb = new DatabaseSync(':memory:');
+  limDb.exec(`
+    CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1);
+    CREATE TABLE models (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
+      monthly_token_budget TEXT DEFAULT '', size_label TEXT DEFAULT '',
+      rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
+      context_window INTEGER, supports_tools INTEGER DEFAULT 0, supports_vision INTEGER DEFAULT 0,
+      overrides_json TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
+    CREATE TABLE catalog_model_tombstones (kind TEXT DEFAULT 'chat', platform TEXT, model_id TEXT, source TEXT);
+    INSERT INTO api_keys (platform, label, status, enabled) VALUES
+      ('alpha', 'a1', 'healthy', 1),
+      ('beta', 'b1', 'healthy', 0),
+      ('gamma', 'g1', 'invalid', 1);
+    INSERT INTO models (platform, model_id, display_name, rpm_limit, enabled) VALUES
+      ('alpha', 'alpha-active-ok', 'Alpha Active OK', 15, 1),
+      ('alpha', 'alpha-off-chain', 'Alpha Off Chain', NULL, 1),
+      ('alpha', 'alpha-eol-retired', 'Alpha EOL Retired', NULL, 1),
+      ('beta', 'beta-disabled-key', 'Beta Disabled Key', NULL, 1),
+      ('gamma', 'gamma-invalid-key', 'Gamma Invalid Key', NULL, 1),
+      ('delta', 'delta-no-key', 'Delta No Key', NULL, 1);
+    INSERT INTO fallback_config (model_db_id, priority, enabled) VALUES
+      (1, 10, 1),
+      (2, 20, 0),
+      (3, 30, 1),
+      (4, 40, 1),
+      (5, 50, 1),
+      (6, 60, 1);
+    INSERT INTO catalog_model_tombstones (kind, platform, model_id, source) VALUES
+      ('chat', 'alpha', 'alpha-eol-retired', 'upstream_eol');
+  `);
+  const limInv = srv.computeLimitsInventory(limDb, {});
+  assert.deepEqual(
+    limInv.providers.map((p) => `${p.platform}:${p.keyStatus}`),
+    ['alpha:active', 'beta:disabled', 'gamma:disabled', 'delta:missing'],
+    'Expected ALL providers sorted active -> disabled -> missing',
+  );
+  assert.deepEqual(
+    limInv.modelsForDropdown,
+    ['alpha-active-ok'],
+    'Expected extractor dropdown to include ONLY active, in-chain, non-retired models with valid enabled key',
+  );
+  assert.equal(limInv.summary.totalProviders, 4);
+  assert.equal(limInv.summary.activeKeyProviders, 1);
+  assert.equal(limInv.summary.disabledKeyProviders, 2);
+  assert.equal(limInv.summary.missingKeyProviders, 1);
+  assert.equal(limInv.summary.totalModels, 6);
+  assert.equal(limInv.summary.missingLimitsModels, 5);
+  assert.equal(limInv.summary.dropdownModelsCount, 1);
+  assert.equal(limInv.providers[0].models.find((m) => m.modelId === 'alpha-off-chain').inChain, false);
+  assert.equal(limInv.providers[0].models.find((m) => m.modelId === 'alpha-eol-retired').isRetired, true);
+  limDb.close();
+  console.log('[OK] computeLimitsInventory (all providers + strict extractor dropdown) verified');
 
   const cs = srv.computeCacheStatus(db, liveNowMs);
   assert.equal(cs.available, true);
