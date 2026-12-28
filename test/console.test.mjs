@@ -159,7 +159,18 @@ for (const u of blockedUrls) {
   assert.equal(srv.isSafeExternalHttpUrl(u), false, `Expected SSRF URL to be blocked: ${u}`);
 }
 assert.equal(srv.isSafeExternalHttpUrl('https://docs.groq.com/rate-limits'), true);
-console.log('[OK] isSafeExternalHttpUrl SSRF unit tests & export checks verified');
+// SPA soft-200 .md regression guards
+assert.equal(typeof srv.looksLikeHtmlDocument, 'function', 'looksLikeHtmlDocument must be exported from server.js');
+assert.equal(srv.looksLikeHtmlDocument('<!doctype html>\n<html lang="en"><head></head><body></body></html>'), true);
+assert.equal(srv.looksLikeHtmlDocument('<html><head><title>App</title></head><body><div id="root"></div></body></html>'), true);
+assert.equal(srv.looksLikeHtmlDocument('# Rate Limits\n\n| Model | RPM |\n| --- | --- |'), false);
+const serverSrcForMdGuard = fs.readFileSync(SERVER_PATH, 'utf8');
+assert.ok(
+  serverSrcForMdGuard.includes('isSpeculativeMd')
+  && serverSrcForMdGuard.includes('isHtmlResponse = ct.includes(\'html\') || looksLikeHtmlDocument(raw)'),
+  'smartFetchDocText must reject HTML SPA shells on speculative .md probes',
+);
+console.log('[OK] isSafeExternalHttpUrl SSRF unit tests, SPA .md guard & export checks verified');
 
 // inferPoolForPlatform & resolveResetSchedule unit tests
 assert.equal(srv.inferPoolForPlatform('gonkabroker', 'any-model'), 'gonkabroker::monthly-free');

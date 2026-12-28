@@ -1432,6 +1432,16 @@ function sanitizeUrlForJina(rawUrl) {
   return u.toString();
 }
 
+function looksLikeHtmlDocument(text) {
+  const head = String(text || '').trimStart().slice(0, 512).toLowerCase();
+  if (!head) return false;
+  if (head.startsWith('<!doctype html') || head.startsWith('<html')) return true;
+  if (head.startsWith('<?xml') && head.includes('<html')) return true;
+  if (head.includes('<meta charset=')) return true;
+  if (head.includes('<head') && head.includes('<body')) return true;
+  return false;
+}
+
 async function smartFetchDocText(rawUrl) {
   if (!isSafeExternalHttpUrl(rawUrl)) {
     return { ok: false, error: 'URL non valido o non consentito', text: '', sourceUrl: rawUrl };
@@ -1443,14 +1453,14 @@ async function smartFetchDocText(rawUrl) {
   } catch (err) {
     return { ok: false, error: err?.message || 'URL non valido o non consentito', text: '', sourceUrl: cleanUrl };
   }
-  const candidates = [cleanUrl];
+  const candidates = [{ url: cleanUrl, isSpeculativeMd: false }];
   if (!/\.(?:md|txt|json)(?:[?#]|$)/i.test(cleanUrl) && parsedBase.pathname && parsedBase.pathname !== '/') {
     const noQuery = cleanUrl.split('#')[0].split('?')[0].replace(/\/+$/, '');
-    candidates.unshift(`${noQuery}.md`);
+    candidates.unshift({ url: `${noQuery}.md`, isSpeculativeMd: true });
   }
   for (const candidate of candidates) {
     try {
-      const { res, finalUrl } = await fetchExternalWithSafeRedirects(candidate, {
+      const { res, finalUrl } = await fetchExternalWithSafeRedirects(candidate.url, {
         timeoutMs: 10_000,
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FLLMAPIConsole/1.0)' },
         maxRedirects: 3,
@@ -1458,7 +1468,15 @@ async function smartFetchDocText(rawUrl) {
       if (!res.ok) continue;
       const ct = String(res.headers.get('content-type') || '').toLowerCase();
       const raw = await readResponseTextCapped(res, 1_500_000);
-      if (ct.includes('markdown') || ct.includes('text/plain') || finalUrl.endsWith('.md') || finalUrl.endsWith('.txt')) {
+      const isHtmlResponse = ct.includes('html') || looksLikeHtmlDocument(raw);
+      if (candidate.isSpeculativeMd) {
+        if (isHtmlResponse) continue;
+        if (raw.trim().length >= 200) {
+          return { ok: true, text: raw.slice(0, 28_000), sourceUrl: finalUrl, method: 'direct_md' };
+        }
+        continue;
+      }
+      if (!isHtmlResponse && (ct.includes('markdown') || ct.includes('text/plain') || ct.includes('application/json') || finalUrl.endsWith('.md') || finalUrl.endsWith('.txt'))) {
         if (raw.trim().length >= 200) {
           return { ok: true, text: raw.slice(0, 28_000), sourceUrl: finalUrl, method: 'direct_md' };
         }
@@ -1480,7 +1498,9 @@ async function smartFetchDocText(rawUrl) {
     });
     if (res.ok) {
       const raw = await readResponseTextCapped(res, 1_500_000);
-      if (raw.trim().length >= 200 && /(rpm|rpd|tpm|tpd|rate limit|requests per|tokens per|context)/i.test(raw)) {
+      const trimmed = raw.trim();
+      const isChallengeOr404 = trimmed.length < 600 && /(just a moment\.\.\.|target url returned error 404|attention required! \| cloudflare)/i.test(trimmed);
+      if (!looksLikeHtmlDocument(trimmed) && !isChallengeOr404 && trimmed.length >= 200 && /(rpm|rpd|tpm|tpd|rate limit|requests per|tokens per|context|quota|limit|pricing|models?|free)/i.test(trimmed)) {
         return { ok: true, text: raw.slice(0, 28_000), sourceUrl: cleanUrl, method: 'jina_ai' };
       }
     }
@@ -5896,4 +5916,6 @@ export {
   matchModelsWithBenchmarks,
   sanitizeModelPatchPayload,
   isSafeExternalHttpUrl,
+  looksLikeHtmlDocument,
+  smartFetchDocText,
 };
