@@ -1397,6 +1397,453 @@ try {
   dirDb.close();
   console.log('[OK] Provider Directory metadata (moondream, novai, groq) verified');
 
+  // 8. Provider Model Discovery & Custom Model unit tests
+  // 8a. resolveFreeLlmEncryptionKey precedence
+  const encKeyA = 'a'.repeat(64);
+  const encKeyB = 'b'.repeat(64);
+  const encKeyC = 'c'.repeat(64);
+  const encTestDir = path.join(tmpDir, 'enc-key-test');
+  fs.mkdirSync(encTestDir, { recursive: true });
+  const encTestDbPath = path.join(encTestDir, 'freeapi.db');
+  const encKeyFile = path.join(encTestDir, '.encryption-key');
+  fs.writeFileSync(encKeyFile, encKeyC, 'utf8');
+
+  assert.equal(
+    srv.resolveFreeLlmEncryptionKey({ ENCRYPTION_KEY: encKeyA, SESSION_SECRET: encKeyB, NODE_ENV: 'development' }, encTestDbPath),
+    encKeyA,
+    'ENCRYPTION_KEY must take precedence over SESSION_SECRET and .encryption-key',
+  );
+  assert.equal(
+    srv.resolveFreeLlmEncryptionKey({ ENCRYPTION_KEY: 'not-hex', SESSION_SECRET: encKeyB, NODE_ENV: 'development' }, encTestDbPath),
+    encKeyB,
+    '64-hex SESSION_SECRET must be used when ENCRYPTION_KEY is missing or invalid',
+  );
+  assert.equal(
+    srv.resolveFreeLlmEncryptionKey({ ENCRYPTION_KEY: '', SESSION_SECRET: 'short', NODE_ENV: 'development' }, encTestDbPath),
+    encKeyC,
+    '.encryption-key file in dirname(DB_PATH) must be used in non-production when env vars are invalid/missing',
+  );
+  assert.equal(
+    srv.resolveFreeLlmEncryptionKey({ ENCRYPTION_KEY: '', SESSION_SECRET: 'short', NODE_ENV: 'production' }, encTestDbPath),
+    null,
+    'Must return null in NODE_ENV=production when ENCRYPTION_KEY and SESSION_SECRET are missing/invalid (no .encryption-key fallback)',
+  );
+  assert.equal(
+    srv.resolveFreeLlmEncryptionKey({ ENCRYPTION_KEY: 'zzzz', SESSION_SECRET: '', NODE_ENV: 'development' }, path.join(tmpDir, 'missing-dir', 'freeapi.db')),
+    null,
+    'Must return null when all sources are missing or invalid',
+  );
+
+  // 8b. decryptStoredApiKey round-trip & error safety
+  const testKeyHex = crypto.randomBytes(32).toString('hex');
+  const wrongKeyHex = crypto.randomBytes(32).toString('hex');
+  const plainApiKey = 'sk-test-secret-never-leak-123456';
+  const ivBuf = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(testKeyHex, 'hex'), ivBuf);
+  let encryptedHex = cipher.update(plainApiKey, 'utf8', 'hex');
+  encryptedHex += cipher.final('hex');
+  const authTagBuf = cipher.getAuthTag();
+  const validRow = {
+    encrypted_key: encryptedHex,
+    iv: ivBuf.toString('hex'),
+    auth_tag: authTagBuf.toString('hex'),
+  };
+  assert.equal(srv.decryptStoredApiKey(validRow, testKeyHex), plainApiKey, 'Round-trip AES-256-GCM decrypt must match plaintext');
+  assert.throws(
+    () => srv.decryptStoredApiKey(validRow, wrongKeyHex),
+    (err) => {
+      assert.equal(err.message.includes(wrongKeyHex), false, 'Error must not leak wrong key');
+      assert.equal(err.message.includes(testKeyHex), false, 'Error must not leak encryption key');
+      assert.equal(err.message.includes(plainApiKey), false, 'Error must not leak plaintext API key');
+      return true;
+    },
+    'Wrong key must be rejected without leaking secrets',
+  );
+  const tamperedTag = Buffer.from(authTagBuf);
+  tamperedTag[0] ^= 0xff;
+  assert.throws(
+    () => srv.decryptStoredApiKey({ ...validRow, auth_tag: tamperedTag.toString('hex') }, testKeyHex),
+    (err) => {
+      assert.equal(err.message.includes(testKeyHex), false, 'Error must not leak encryption key');
+      assert.equal(err.message.includes(plainApiKey), false, 'Error must not leak plaintext API key');
+      return true;
+    },
+    'Tampered auth tag must be rejected without leaking secrets',
+  );
+
+  // 8c. sanitizeModelPatchPayload fallbackEnabled
+  assert.deepEqual(srv.sanitizeModelPatchPayload({ fallbackEnabled: true }), { patch: { fallbackEnabled: true } });
+  assert.deepEqual(srv.sanitizeModelPatchPayload({ fallbackEnabled: false }), { patch: { fallbackEnabled: false } });
+  assert.ok(srv.sanitizeModelPatchPayload({ fallbackEnabled: 'true' }).error, 'Non-boolean fallbackEnabled must be rejected');
+  assert.ok(srv.sanitizeModelPatchPayload({ fallbackEnabled: 1 }).error, 'Numeric fallbackEnabled must be rejected');
+
+  // 8d. sanitizeCreateModelPayload
+  assert.deepEqual(
+    srv.sanitizeCreateModelPayload({ platform: 'groq', modelId: 'llama-3.3-70b-versatile' }),
+    {
+      payload: {
+        platform: 'groq',
+        modelId: 'llama-3.3-70b-versatile',
+        supportsTools: true,
+        supportsVision: false,
+      },
+    },
+    'Valid built-in payload should default supportsTools=true and supportsVision=false',
+  );
+  assert.deepEqual(
+    srv.sanitizeCreateModelPayload({
+      platform: 'custom',
+      modelId: 'my-model-1',
+      keyId: 7,
+      contextWindow: 128000,
+      rpmLimit: 30,
+      supportsTools: false,
+      supportsVision: true,
+    }),
+    {
+      payload: {
+        platform: 'custom',
+        modelId: 'my-model-1',
+        keyId: 7,
+        contextWindow: 128000,
+        rpmLimit: 30,
+        supportsTools: false,
+        supportsVision: true,
+      },
+    },
+    'Valid custom payload with keyId must pass',
+  );
+  assert.ok(srv.sanitizeCreateModelPayload({ platform: 'groq', modelId: 'm1', keyId: 1 }).error, 'Built-in with keyId must be rejected');
+  assert.ok(srv.sanitizeCreateModelPayload({ platform: 'custom', modelId: 'm1' }).error, 'Custom without keyId must be rejected');
+  assert.ok(srv.sanitizeCreateModelPayload({ platform: 'groq', modelId: '   ' }).error, 'Blank modelId must be rejected');
+  assert.ok(srv.sanitizeCreateModelPayload({ platform: 'groq', modelId: 'm1', contextWindow: -100 }).error, 'Negative contextWindow must be rejected');
+  assert.ok(srv.sanitizeCreateModelPayload({ platform: 'groq', modelId: 'm1', rpmLimit: 1.5 }).error, 'Non-integer rpmLimit must be rejected');
+  assert.ok(srv.sanitizeCreateModelPayload({ platform: 'groq', modelId: 'm1', tpdLimit: 0 }).error, 'Zero tpdLimit must be rejected');
+
+  // 8e. computeLimitsInventory (disabledModels, safe keys[], activeKeys>0 with 0 enabled models, summary.disabledModels)
+  const invExtDb = new DatabaseSync(':memory:');
+  invExtDb.exec(`
+    CREATE TABLE api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, group_label TEXT, base_url TEXT,
+      encrypted_key TEXT, iv TEXT, auth_tag TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE models (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
+      monthly_token_budget TEXT DEFAULT '', size_label TEXT DEFAULT '',
+      rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
+      context_window INTEGER, supports_tools INTEGER DEFAULT 0, supports_vision INTEGER DEFAULT 0,
+      endpoint_scope TEXT DEFAULT '', key_id INTEGER, enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
+    CREATE TABLE catalog_model_tombstones (kind TEXT DEFAULT 'chat', platform TEXT, model_id TEXT, source TEXT, reason TEXT, catalog_ack INTEGER DEFAULT 0);
+    INSERT INTO api_keys (id, platform, label, group_label, base_url, encrypted_key, iv, auth_tag, status, enabled) VALUES
+      (1, 'groq', 'gq-1', NULL, NULL, 'deadbeef', '00112233', '44556677', 'healthy', 1),
+      (2, 'custom', 'empty-key', 'EmptyEndpoint', 'https://empty.example.com/v1', 'cafebabe', '8899aabb', 'ccddeeff', 'healthy', 1);
+    INSERT INTO models (id, platform, model_id, display_name, enabled) VALUES
+      (1, 'groq', 'gq-live', 'Groq Live', 1),
+      (2, 'groq', 'gq-off', 'Groq Off', 0);
+    INSERT INTO fallback_config (model_db_id, priority, enabled) VALUES (1, 10, 1);
+    INSERT INTO catalog_model_tombstones (kind, platform, model_id, source, reason, catalog_ack) VALUES
+      ('chat', 'groq', 'gq-eol', 'upstream_eol', 'Retired', 1);
+  `);
+  const invExt = srv.computeLimitsInventory(invExtDb, {});
+  invExtDb.close();
+  const invExtGroq = invExt.providers.find((p) => p.platform === 'groq');
+  const invExtEmpty = invExt.providers.find((p) => p.providerLabel === 'EmptyEndpoint');
+  assert.ok(invExtGroq, 'Expected groq provider');
+  assert.equal(invExtGroq.disabledCount, 2, 'groq must count both models WHERE enabled=0 and catalog_model_tombstones');
+  assert.deepEqual(
+    invExtGroq.disabledModels.map((m) => m.modelId).sort(),
+    ['gq-eol', 'gq-off'],
+  );
+  assert.equal(invExtGroq.keys.length, 1);
+  assert.equal('encrypted_key' in invExtGroq.keys[0], false, 'keys[] must not expose encrypted_key');
+  assert.equal('iv' in invExtGroq.keys[0], false, 'keys[] must not expose iv');
+  assert.equal('auth_tag' in invExtGroq.keys[0], false, 'keys[] must not expose auth_tag');
+  assert.equal(JSON.stringify(invExt).includes('deadbeef'), false, 'encrypted_key value must never leak in inventory');
+  assert.equal(JSON.stringify(invExt).includes('cafebabe'), false, 'custom encrypted_key value must never leak in inventory');
+  assert.ok(invExtEmpty, 'Provider/custom group with activeKeys > 0 and 0 enabled models must be included');
+  assert.equal(invExtEmpty.activeKeys, 1);
+  assert.equal(invExtEmpty.models.length, 0);
+  assert.equal(invExt.summary.disabledModels, 2);
+
+  // 8f. classifyDiscoveredModelKind & parseDiscoveredModelsPayload
+  assert.equal(srv.classifyDiscoveredModelKind('text-embedding-3-small'), 'embedding');
+  assert.equal(srv.classifyDiscoveredModelKind('whisper-large-v3'), 'transcription');
+  assert.equal(srv.classifyDiscoveredModelKind('gpt-4o-mini'), 'chat');
+  assert.equal(srv.classifyDiscoveredModelKind('gemini-embed', { supportedGenerationMethods: ['embedContent'] }), 'embedding');
+  assert.equal(srv.classifyDiscoveredModelKind('gemini-pro', { supportedGenerationMethods: ['generateContent'] }), 'chat');
+
+  const orParsed = srv.parseDiscoveredModelsPayload('openrouter', {
+    data: [
+      {
+        id: 'vendor/free-vision:free',
+        name: 'Free Vision',
+        context_length: 131072,
+        architecture: { input_modalities: ['text', 'image'] },
+        pricing: { prompt: '0', completion: '0' },
+      },
+      {
+        id: 'vendor/paid-chat',
+        context_length: 65536,
+        pricing: { prompt: '0.000001', completion: '0.000002' },
+      },
+    ],
+  });
+  assert.equal(orParsed.length, 2);
+  assert.equal(orParsed[0].id, 'vendor/free-vision:free');
+  assert.equal(orParsed[0].contextWindow, 131072);
+  assert.equal(orParsed[0].vision, true);
+  assert.equal(orParsed[0].isFree, true);
+  assert.equal(orParsed[1].isFree, false);
+
+  const googleParsed = srv.parseDiscoveredModelsPayload('google', {
+    models: [
+      { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', inputTokenLimit: 1048576, supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/text-embedding-004', displayName: 'Text Embedding 004', inputTokenLimit: 2048, supportedGenerationMethods: ['embedContent'] },
+    ],
+  });
+  assert.equal(googleParsed.length, 2);
+  assert.equal(googleParsed[0].id, 'gemini-2.5-flash', 'Google models/ prefix must be stripped');
+  assert.equal(googleParsed[0].kind, 'chat');
+  assert.equal(googleParsed[0].contextWindow, 1048576);
+  assert.equal(googleParsed[1].id, 'text-embedding-004');
+  assert.equal(googleParsed[1].kind, 'embedding');
+
+  const cohereParsed = srv.parseDiscoveredModelsPayload('cohere', {
+    models: [
+      { name: 'command-a-03-2025', context_length: 256000, endpoints: ['chat'] },
+      { name: 'embed-v4.0', context_length: 128000, endpoints: ['embed'] },
+    ],
+  });
+  assert.equal(cohereParsed.length, 2);
+  assert.equal(cohereParsed[0].id, 'command-a-03-2025');
+  assert.equal(cohereParsed[0].kind, 'chat');
+  assert.equal(cohereParsed[0].contextWindow, 256000);
+  assert.equal(cohereParsed[1].kind, 'embedding');
+
+  // 8g. buildDiscoveryCrossReference
+  const xref = srv.buildDiscoveryCrossReference(
+    [{ modelDbId: 1, platform: 'groq', modelId: 'active-live', displayName: 'Active Live' }, { modelDbId: 2, platform: 'groq', modelId: 'active-only-local', displayName: 'Active Only Local' }],
+    [{ modelDbId: 3, platform: 'groq', modelId: 'disabled-live', displayName: 'Disabled Live', category: 'catalogDisabled' }],
+    [
+      { id: 'active-live', kind: 'chat' },
+      { id: 'disabled-live', kind: 'chat' },
+      { id: 'new-embed', kind: 'embedding' },
+      { id: 'new-chat', kind: 'chat' },
+    ],
+    true,
+  );
+  assert.deepEqual(
+    xref.items.map((i) => `${i.status}:${i.modelId}:${i.seenLive}`),
+    [
+      'disabled:disabled-live:true',
+      'unregistered:new-chat:true',
+      'unregistered:new-embed:true',
+      'active:active-live:true',
+      'active:active-only-local:false',
+    ],
+    'Cross-reference must order disabled+seenLive FIRST, then unregistered chat, unregistered non-chat, then active',
+  );
+  assert.deepEqual(xref.counts, {
+    total: 5,
+    active: 2,
+    disabled: 1,
+    disabledSeenLive: 1,
+    unregistered: 2,
+    unregisteredChat: 1,
+  });
+  console.log('[OK] Discovery & custom model unit tests verified');
+
+  // 9. HTTP integration tests for catalog sync, create model, and discover-models (including upstream 401 vs session 401)
+  const discDbPath = path.join(tmpDir, 'discovery_bridge.db');
+  const discDb = new DatabaseSync(discDbPath);
+  const discSalt = crypto.randomBytes(16);
+  const discDerived = crypto.scryptSync('disc-secret-pw', discSalt, 64);
+  const discPwHash = `scrypt$${discSalt.toString('hex')}$${discDerived.toString('hex')}`;
+  discDb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, password_hash TEXT);
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);
+    CREATE TABLE models (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, model_id TEXT, display_name TEXT,
+      monthly_token_budget TEXT DEFAULT '', intelligence_rank INTEGER DEFAULT 999, size_label TEXT DEFAULT '',
+      rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER,
+      context_window INTEGER, supports_tools INTEGER DEFAULT 0, supports_vision INTEGER DEFAULT 0,
+      endpoint_scope TEXT DEFAULT '', key_id INTEGER, enabled INTEGER DEFAULT 1
+    );
+    CREATE TABLE fallback_config (model_db_id INTEGER PRIMARY KEY, priority INTEGER, enabled INTEGER);
+    CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, label TEXT, group_label TEXT, base_url TEXT, status TEXT DEFAULT 'healthy', enabled INTEGER DEFAULT 1);
+    INSERT INTO api_keys (id, platform, label, group_label, base_url, status, enabled) VALUES
+      (1, 'custom', 'inc-1', 'Inception Labs', 'https://api.inceptionlabs.ai/v1', 'healthy', 1);
+    INSERT INTO models (id, platform, model_id, display_name, endpoint_scope, key_id, enabled) VALUES
+      (1, 'custom', 'mercury-2', 'Mercury 2', 'https://api.inceptionlabs.ai/v1', 1, 1);
+    INSERT INTO fallback_config (model_db_id, priority, enabled) VALUES (1, 10, 1);
+  `);
+  discDb.prepare(`INSERT INTO users (email, password_hash) VALUES (?, ?)`).run('disc@test.local', discPwHash);
+  discDb.close();
+
+  const discToken = 'flm_disc_admin_token_001';
+  let discDiscoverMode = 'ok';
+  let syncCalls = 0;
+  const mockDiscSrv = http.createServer((req, res) => {
+    const send = (st, obj) => { res.writeHead(st, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      if (req.method === 'POST' && req.url === '/api/auth/login') {
+        const p = JSON.parse(body || '{}');
+        if (p.email === 'disc@test.local' && p.password === 'disc-secret-pw') return send(200, { token: discToken, email: p.email });
+        return send(401, { error: { message: 'Invalid credentials' } });
+      }
+      if (req.headers.authorization !== `Bearer ${discToken}`) {
+        return send(401, { error: { message: 'Authentication required' } });
+      }
+      if (req.method === 'POST' && req.url === '/api/premium/sync') {
+        syncCalls += 1;
+        return send(200, { synced: true, version: '2026.12.28.test' });
+      }
+      if (req.method === 'POST' && req.url === '/api/models') {
+        const p = JSON.parse(body || '{}');
+        if (p.modelId === 'duplicate-model') {
+          return send(409, { error: { message: 'Already exists' } });
+        }
+        return send(201, { id: 99, ...p });
+      }
+      if (req.method === 'POST' && req.url === '/api/keys/custom/discover-models') {
+        if (discDiscoverMode === 'upstream_401') {
+          return send(401, { error: { type: 'upstream_error', message: 'bad key' } });
+        }
+        if (discDiscoverMode === 'session_401') {
+          return send(401, { error: { message: 'Token expired' } });
+        }
+        return send(200, {
+          models: [
+            { id: 'mercury-2', displayName: 'Mercury 2', contextWindow: 128000 },
+            { id: 'mercury-3-new', displayName: 'Mercury 3 New', contextWindow: 256000 },
+          ],
+        });
+      }
+      send(404, { error: { message: 'Not found' } });
+    });
+  });
+
+  await new Promise((r) => mockDiscSrv.listen(0, '127.0.0.1', r));
+  const mockDiscPort = mockDiscSrv.address().port;
+  const discBridgePort = 34572;
+  const discChild = spawn(process.execPath, [SERVER_PATH], {
+    env: {
+      ...process.env,
+      PORT: String(discBridgePort),
+      DB_PATH: discDbPath,
+      FALLBACK_CONFIG_PATH: path.join(tmpDir, 'disc-fallback-config.json'),
+      PROVIDER_SOURCES_PATH: path.join(tmpDir, 'disc-provider-sources.json'),
+      BENCHMARKS_CACHE_PATH: benchCachePath,
+      FREELLMAPI_ADMIN_URL: `http://127.0.0.1:${mockDiscPort}`,
+      CONSOLE_PASSWORD: '',
+      SESSION_SECRET: 'disc-bridge-secret',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Discovery bridge server startup timeout')), 5000);
+    discChild.stdout.on('data', (chunk) => {
+      if (chunk.toString().includes('Server avviato')) { clearTimeout(timer); resolve(); }
+    });
+    discChild.on('exit', (code) => { clearTimeout(timer); reject(new Error('Discovery bridge exited ' + code)); });
+  });
+
+  try {
+    const base = `http://127.0.0.1:${discBridgePort}`;
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'disc@test.local', password: 'disc-secret-pw' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = await loginRes.json();
+    const hdr = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+    // catalog/sync -> 200 forwarding POST /api/premium/sync
+    const syncRes = await fetch(`${base}/api/admin/catalog/sync`, { method: 'POST', headers: hdr });
+    assert.equal(syncRes.status, 200);
+    assert.equal((await syncRes.json()).synced, true);
+    assert.equal(syncCalls, 1);
+
+    // POST /api/admin/models -> 201 created, 409 duplicate with Italian message
+    const createRes = await fetch(`${base}/api/admin/models`, {
+      method: 'POST',
+      headers: hdr,
+      body: JSON.stringify({ platform: 'custom', modelId: 'mercury-3-new', keyId: 1 }),
+    });
+    assert.equal(createRes.status, 201);
+    assert.equal((await createRes.json()).id, 99);
+
+    const dupRes = await fetch(`${base}/api/admin/models`, {
+      method: 'POST',
+      headers: hdr,
+      body: JSON.stringify({ platform: 'custom', modelId: 'duplicate-model', keyId: 1 }),
+    });
+    assert.equal(dupRes.status, 409);
+    const dupJson = await dupRes.json();
+    assert.match(dupJson.error, /esiste già/i, 'Duplicate 409 must return clear Italian message');
+
+    // discover-models runLive: false (local-only cross-ref)
+    const localOnlyRes = await fetch(`${base}/api/admin/providers/discover-models`, {
+      method: 'POST',
+      headers: hdr,
+      body: JSON.stringify({ providerKey: 'custom:group:inception-labs', runLive: false }),
+    });
+    assert.equal(localOnlyRes.status, 200);
+    const localOnlyJson = await localOnlyRes.json();
+    assert.equal(localOnlyJson.checkedLive, false);
+    assert.equal(localOnlyJson.counts.active, 1);
+
+    // discover-models custom runLive: true delegating to POST /api/keys/custom/discover-models
+    discDiscoverMode = 'ok';
+    const liveOkRes = await fetch(`${base}/api/admin/providers/discover-models`, {
+      method: 'POST',
+      headers: hdr,
+      body: JSON.stringify({ providerKey: 'custom:group:inception-labs', runLive: true }),
+    });
+    assert.equal(liveOkRes.status, 200);
+    const liveOkJson = await liveOkRes.json();
+    assert.equal(liveOkJson.checkedLive, true);
+    assert.equal(liveOkJson.counts.unregistered, 1);
+    assert.equal(liveOkJson.counts.active, 1);
+
+    // discover-models upstream 401 -> 200 with checkedLive: false, upstreamAuthError: true, PRESERVES session
+    discDiscoverMode = 'upstream_401';
+    const upAuthRes = await fetch(`${base}/api/admin/providers/discover-models`, {
+      method: 'POST',
+      headers: hdr,
+      body: JSON.stringify({ providerKey: 'custom:group:inception-labs', runLive: true }),
+    });
+    assert.equal(upAuthRes.status, 200);
+    const upAuthJson = await upAuthRes.json();
+    assert.equal(upAuthJson.checkedLive, false);
+    assert.equal(upAuthJson.upstreamAuthError, true);
+
+    const syncAfterUpstream401 = await fetch(`${base}/api/admin/catalog/sync`, { method: 'POST', headers: hdr });
+    assert.equal(syncAfterUpstream401.status, 200, 'Admin session must stay valid after upstream 401');
+    assert.equal(syncCalls, 2);
+
+    // discover-models normal 401 (no upstream_error) -> expires admin session
+    discDiscoverMode = 'session_401';
+    const sess401Res = await fetch(`${base}/api/admin/providers/discover-models`, {
+      method: 'POST',
+      headers: hdr,
+      body: JSON.stringify({ providerKey: 'custom:group:inception-labs', runLive: true }),
+    });
+    assert.equal(sess401Res.status, 401);
+    const sess401Json = await sess401Res.json();
+    assert.equal(sess401Json.adminSessionExpired, true);
+    console.log('[OK] HTTP integration tests (catalog/sync, models 201/409, discover-models local/live/upstream-401/session-401) verified');
+  } finally {
+    await new Promise((resolve) => { discChild.once('exit', resolve); discChild.kill(); setTimeout(resolve, 1000); });
+    await new Promise((resolve) => mockDiscSrv.close(resolve));
+  }
+
   // Surface Wave 1 assertion failures after running the full suite so all issues are reported in one run
   assert.equal(catalogBadgeStillUnhides, false, 'renderCatalogStatus must NOT call classList.remove(\'hidden\')');
   assert.equal(cancelSuccessRateBug, false, 'computeAnalytics successRate must NOT be lowered by status=\'canceled\' rows');

@@ -8,7 +8,9 @@ Console di controllo Web, monitoraggio SQLite, **REST Admin Bridge** e motore di
 
 ### Le 5 Schede della Dashboard
 1. **Quote & Analytics** — Utilizzo token e richieste, pool di quota per provider/modello, pianificazione dei reset, previsione quote (via REST Admin se connessa) e controllo della **cache RAM live**.
-2. **Sync Limiti** — Inventario dei modelli attivi e dei relativi limiti (`rpmLimit`, `rpdLimit`, `tpmLimit`, `tpdLimit`, `contextWindow`, `supportsTools`, `supportsVision`) con flusso **Propose → Review → Apply**, salvataggio degli URL di documentazione per provider (`provider-sources.json`) e **ripristino (reset) degli override verso `catalogDefaults`**.
+2. **Sync Limiti** — Inventario dei modelli attivi (e spenti/ritirati per provider) con relativi limiti (`rpmLimit`, `rpdLimit`, `tpmLimit`, `tpdLimit`, `contextWindow`, `supportsTools`, `supportsVision`), flusso **Propose → Review → Apply**, salvataggio degli URL di documentazione per provider (`provider-sources.json`) e **ripristino (reset) degli override verso `catalogDefaults`**. Include inoltre:
+   - **Modelli & Discovery** (`POST /api/admin/providers/discover-models`): incrocia i modelli locali (attivi, spenti e tombstoned) con la lista live del provider (`/models`, OpenAI-compat/Gemini/Cohere o endpoint custom via REST Admin), evidenziando per primi i modelli spenti ancora presenti live e i modelli non registrati. Supporta anche la sincronizzazione catalogo (`POST /api/admin/catalog/sync`).
+   - **Aggiungi modello personalizzato** (`POST /api/admin/models`): form guidato per registrare nuovi modelli built-in o custom (associando la `keyId` endpoint) direttamente in FreeLLMAPI tramite REST Admin.
 3. **Regole Fallback** — Editor live di `fallback-config.json` per controllare comportamento di attesa, retry, blocco provider e controllo preventivo TPM.
 4. **Cooldown & Log** — Monitoraggio in tempo reale di chiavi in cooldown, log recenti dal database SQLite, **sonda manuale delle quote dagli header HTTP** (`poll`) e **test / riattivazione di modelli spenti**.
 5. **Benchmarks** — Abbinamento dei modelli locali con snapshot benchmark esterni (cache TTL 24h in `benchmarks-cache.json`) e aggiornamento manuale su richiesta.
@@ -48,6 +50,7 @@ Tutte le variabili seguenti sono verificate in `server.js`:
 | `FREELLMAPI_ADMIN_URL` *(fallback: `FREELLMAPI_URL`)* | *(vuoto)* | URL interno di FreeLLMAPI (es. `http://freellmapi:3001`) per abilitare il REST Admin Bridge. |
 | `CONSOLE_PASSWORD` | *(nessuna)* | Opzionale. Password master di fallback per il login in modalità sola lettura SQLite (non autentica la REST Admin). |
 | `SESSION_SECRET` *(fallback: `ENCRYPTION_KEY`)* | *casuale a ogni avvio* | Opzionale ma consigliata in produzione. Segreto HMAC per firmare i token di sessione (7 giorni). Se omessa e senza `ENCRYPTION_KEY`, le sessioni si invalidano ad ogni riavvio. |
+| `ENCRYPTION_KEY` | *(vuoto)* | Consigliata in produzione per la **discovery live `/models` dei provider built-in**. Chiave hex da 64 caratteri usata per decifrare le chiavi API in SQLite (in sola lettura). Se assente o non valida, la Console ripiega automaticamente su `SESSION_SECRET` se quest'ultima è una stringa hex da 64 caratteri (in sviluppo, anche sul file `.encryption-key` nella cartella di `DB_PATH`). |
 | `BENCHMARKS_CACHE_PATH` | `<dir di FALLBACK_CONFIG_PATH>/benchmarks-cache.json` | Percorso del file cache snapshot per la scheda `Benchmarks` (TTL 24h). |
 | `PROVIDER_SOURCES_PATH` | `<dir di FALLBACK_CONFIG_PATH>/provider-sources.json` | Percorso del file JSON con gli URL di documentazione salvati per provider nella scheda `Sync Limiti`. |
 

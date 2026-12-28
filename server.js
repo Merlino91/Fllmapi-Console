@@ -167,6 +167,15 @@ async function adminFetch(authUser, method, apiPath, body = null, timeoutMs = 15
     const res = await fetch(`${FREELLMAPI_ADMIN_URL}${apiPath}`, opts);
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
+      if (data?.error?.type === 'upstream_error') {
+        return {
+          ok: false,
+          status: 401,
+          upstreamAuthError: true,
+          error: data?.error?.message || 'Credenziali provider rifiutate (401 upstream)',
+          data,
+        };
+      }
       adminSessions.delete(sid);
       setAdminLastError(sid, 'Sessione FreeLLMAPI scaduta. Rifai login.');
       return { ok: false, status: 401, adminSessionExpired: true, error: 'Sessione FreeLLMAPI scaduta. Rifai login.' };
@@ -1053,6 +1062,63 @@ const EDITABLE_LIMIT_FIELDS = new Set([
   'rpmLimit', 'rpdLimit', 'tpmLimit', 'tpdLimit', 'contextWindow', 'supportsTools', 'supportsVision',
 ]);
 
+function resolveFreeLlmEncryptionKey(envObj = process.env, dbPath = DB_PATH) {
+  const isHex64 = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/i.test(v.trim());
+  if (isHex64(envObj?.ENCRYPTION_KEY)) {
+    return envObj.ENCRYPTION_KEY.trim().toLowerCase();
+  }
+  if (isHex64(envObj?.SESSION_SECRET)) {
+    return envObj.SESSION_SECRET.trim().toLowerCase();
+  }
+  if (envObj?.NODE_ENV !== 'production' && dbPath) {
+    try {
+      const keyFile = path.join(path.dirname(dbPath), '.encryption-key');
+      if (fs.existsSync(keyFile)) {
+        const raw = fs.readFileSync(keyFile, 'utf8').trim();
+        if (isHex64(raw)) return raw.toLowerCase();
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function decryptStoredApiKey(row, keyHex) {
+  if (!row || typeof row !== 'object') {
+    throw new Error('Riga chiave API non valida per la decifratura');
+  }
+  if (typeof keyHex !== 'string' || !/^[0-9a-f]{64}$/i.test(keyHex)) {
+    throw new Error('Chiave di cifratura non valida (richiesti 64 caratteri hex)');
+  }
+  const { encrypted_key: encryptedKey, iv, auth_tag: authTag } = row;
+  if (typeof encryptedKey !== 'string' || !encryptedKey || typeof iv !== 'string' || !iv || typeof authTag !== 'string' || !authTag) {
+    throw new Error('Campi crittografici mancanti sulla chiave API');
+  }
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  const ivBuf = Buffer.from(iv, 'hex');
+  const tagBuf = Buffer.from(authTag, 'hex');
+  if (keyBuf.length !== 32) {
+    throw new Error('Lunghezza chiave di cifratura non valida');
+  }
+  if (ivBuf.length === 0) {
+    throw new Error('IV non valido per la decifratura');
+  }
+  if (tagBuf.length !== 16) {
+    throw new Error('Auth tag AES-GCM non valido (richiesti 16 byte)');
+  }
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, ivBuf);
+    decipher.setAuthTag(tagBuf);
+    let decrypted = decipher.update(encryptedKey, 'hex', 'utf8');
+    decrypted += decipher.final('utf8');
+    if (!decrypted) {
+      throw new Error('Valore decifrato vuoto');
+    }
+    return decrypted;
+  } catch {
+    throw new Error('Decifratura chiave API fallita (chiave di cifratura o tag non corrispondenti)');
+  }
+}
+
 function sanitizeModelPatchPayload(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { error: 'Payload non valido' };
@@ -1061,6 +1127,10 @@ function sanitizeModelPatchPayload(raw) {
   if (Object.prototype.hasOwnProperty.call(raw, 'enabled')) {
     if (typeof raw.enabled !== 'boolean') return { error: 'Campo `enabled` deve essere boolean' };
     patch.enabled = raw.enabled;
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'fallbackEnabled')) {
+    if (typeof raw.fallbackEnabled !== 'boolean') return { error: 'Campo `fallbackEnabled` deve essere boolean' };
+    patch.fallbackEnabled = raw.fallbackEnabled;
   }
   for (const field of ['rpmLimit', 'rpdLimit', 'tpmLimit', 'tpdLimit', 'contextWindow']) {
     if (!Object.prototype.hasOwnProperty.call(raw, field)) continue;
@@ -1084,6 +1154,86 @@ function sanitizeModelPatchPayload(raw) {
   return { patch };
 }
 
+function sanitizeCreateModelPayload(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'Payload non valido' };
+  }
+  const platform = typeof raw.platform === 'string' ? raw.platform.trim().toLowerCase() : '';
+  if (!platform || platform.length > 50) {
+    return { error: 'Campo `platform` obbligatorio (1-50 caratteri)' };
+  }
+  const modelId = typeof raw.modelId === 'string' ? raw.modelId.trim() : '';
+  if (!modelId || modelId.length > 200) {
+    return { error: 'Campo `modelId` obbligatorio (1-200 caratteri)' };
+  }
+  const payload = { platform, modelId };
+
+  if (raw.displayName !== undefined && raw.displayName !== null) {
+    if (typeof raw.displayName !== 'string') {
+      return { error: 'Campo `displayName` deve essere una stringa' };
+    }
+    const displayName = raw.displayName.trim();
+    if (displayName.length > 200) {
+      return { error: 'Campo `displayName` non può superare 200 caratteri' };
+    }
+    if (displayName) payload.displayName = displayName;
+  }
+
+  for (const field of ['contextWindow', 'rpmLimit', 'rpdLimit', 'tpmLimit', 'tpdLimit']) {
+    if (!Object.prototype.hasOwnProperty.call(raw, field)) continue;
+    const v = raw[field];
+    if (v === undefined || v === '') continue;
+    if (v === null) {
+      payload[field] = null;
+    } else if (typeof v === 'number' && Number.isInteger(v) && v > 0) {
+      payload[field] = v;
+    } else {
+      return { error: `Campo \`${field}\` deve essere un intero positivo o null` };
+    }
+  }
+
+  if (raw.monthlyTokenBudget !== undefined && raw.monthlyTokenBudget !== null) {
+    if (typeof raw.monthlyTokenBudget !== 'string') {
+      return { error: 'Campo `monthlyTokenBudget` deve essere una stringa' };
+    }
+    const budget = raw.monthlyTokenBudget.trim();
+    if (budget.length > 80) {
+      return { error: 'Campo `monthlyTokenBudget` non può superare 80 caratteri' };
+    }
+    if (budget) payload.monthlyTokenBudget = budget;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(raw, 'supportsTools') && raw.supportsTools !== undefined) {
+    if (typeof raw.supportsTools !== 'boolean') {
+      return { error: 'Campo `supportsTools` deve essere boolean' };
+    }
+    payload.supportsTools = raw.supportsTools;
+  } else {
+    payload.supportsTools = true;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(raw, 'supportsVision') && raw.supportsVision !== undefined) {
+    if (typeof raw.supportsVision !== 'boolean') {
+      return { error: 'Campo `supportsVision` deve essere boolean' };
+    }
+    payload.supportsVision = raw.supportsVision;
+  } else {
+    payload.supportsVision = false;
+  }
+
+  const hasKeyId = Object.prototype.hasOwnProperty.call(raw, 'keyId') && raw.keyId !== undefined && raw.keyId !== null && raw.keyId !== '';
+  if (platform === 'custom') {
+    if (!hasKeyId || typeof raw.keyId !== 'number' || !Number.isInteger(raw.keyId) || raw.keyId <= 0) {
+      return { error: 'Seleziona una chiave endpoint personalizzata.' };
+    }
+    payload.keyId = raw.keyId;
+  } else if (hasKeyId) {
+    return { error: 'Il campo keyId è consentito solo per provider custom.' };
+  }
+
+  return { payload };
+}
+
 export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
   const empty = {
     providers: [],
@@ -1094,6 +1244,7 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       disabledKeyProviders: 0,
       missingKeyProviders: 0,
       totalModels: 0,
+      disabledModels: 0,
       missingLimitsModels: 0,
       overrideModels: 0,
       dropdownModelsCount: 0,
@@ -1107,6 +1258,8 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
   const keyCols = getTableColumns(db, 'api_keys');
   const hasApiKeysTable = keyCols.has('platform');
   const keyStatsByProviderKey = new Map();
+  const keysByProviderKey = new Map();
+  const providerMetaByKey = new Map();
   if (hasApiKeysTable) {
     try {
       const selKeyId = keyCols.has('id') ? 'id' : 'NULL AS id';
@@ -1115,16 +1268,31 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       const selKeyGroupLabel = keyCols.has('group_label') ? "COALESCE(group_label, '') AS group_label" : "'' AS group_label";
       const selKeyEnabled = keyCols.has('enabled') ? 'COALESCE(enabled, 0) AS enabled' : '1 AS enabled';
       const selKeyStatus = keyCols.has('status') ? "LOWER(COALESCE(status, '')) AS status" : "'' AS status";
-      const keyRows = db.prepare(`SELECT ${selKeyId}, platform, ${selKeyLabel}, ${selKeyBaseUrl}, ${selKeyGroupLabel}, ${selKeyEnabled}, ${selKeyStatus} FROM api_keys`).all();
+      const selKeyHasProxy = keyCols.has('proxy_encrypted')
+        ? "CASE WHEN proxy_encrypted IS NOT NULL AND proxy_encrypted <> '' THEN 1 ELSE 0 END AS has_proxy"
+        : '0 AS has_proxy';
+      const keyRows = db.prepare(`SELECT ${selKeyId}, platform, ${selKeyLabel}, ${selKeyBaseUrl}, ${selKeyGroupLabel}, ${selKeyEnabled}, ${selKeyStatus}, ${selKeyHasProxy} FROM api_keys`).all();
       for (const kr of keyRows) {
         const resolved = customResolver.resolveForKey(kr.platform, kr.id, kr.base_url, kr.group_label, kr.label);
         const pk = resolved.providerKey;
+        if (!providerMetaByKey.has(pk)) providerMetaByKey.set(pk, resolved);
+        const isActive = Number(kr.enabled) === 1 && String(kr.status) !== 'invalid';
         const st = keyStatsByProviderKey.get(pk) || { totalKeys: 0, activeKeys: 0 };
         st.totalKeys += 1;
-        if (Number(kr.enabled) === 1 && String(kr.status) !== 'invalid') {
+        if (isActive) {
           st.activeKeys += 1;
         }
         keyStatsByProviderKey.set(pk, st);
+        if (!keysByProviderKey.has(pk)) keysByProviderKey.set(pk, []);
+        keysByProviderKey.get(pk).push({
+          id: Number(kr.id),
+          label: String(kr.label || ''),
+          baseUrl: String(kr.base_url || ''),
+          hasProxy: Boolean(kr.has_proxy),
+          status: String(kr.status || ''),
+          enabled: Number(kr.enabled) === 1,
+          isActive,
+        });
       }
     } catch {}
   }
@@ -1192,6 +1360,7 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
   const selOverrides = modelCols.has('overrides_json') ? "COALESCE(overrides_json, '{}') AS overrides_json" : "'{}' AS overrides_json";
   const selEndpointScope = modelCols.has('endpoint_scope') ? "COALESCE(endpoint_scope, '') AS endpoint_scope" : "'' AS endpoint_scope";
   const selModelKeyId = modelCols.has('key_id') ? 'key_id' : 'NULL AS key_id';
+  const selSource = modelCols.has('source') ? "COALESCE(source, 'catalog') AS source" : "'catalog' AS source";
   const whereEnabled = modelCols.has('enabled') ? 'enabled = 1' : '1 = 1';
 
   let rows = [];
@@ -1199,7 +1368,7 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
     rows = db.prepare(`
       SELECT id, platform, model_id, ${selDisplay}, ${selBudget}, ${selSize},
              ${selContext}, ${selVision}, ${selTools}, ${selRpm}, ${selRpd}, ${selTpm}, ${selTpd},
-             ${selOverrides}, ${selEndpointScope}, ${selModelKeyId}
+             ${selOverrides}, ${selEndpointScope}, ${selModelKeyId}, ${selSource}
       FROM models
       WHERE ${whereEnabled}
       ORDER BY platform ASC, display_name ASC
@@ -1208,8 +1377,100 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
     return empty;
   }
 
+  // Disabled models + tombstones merged with same semantics as computeDisabledModels
+  const disabledMerged = new Map();
+  if (modelCols.has('enabled')) {
+    try {
+      const disabledRows = db.prepare(`
+        SELECT id AS model_db_id, platform, model_id, ${selDisplay}, ${selSize},
+               ${selContext}, ${selEndpointScope}, ${selModelKeyId}, ${selSource}
+        FROM models
+        WHERE enabled = 0
+        ORDER BY platform ASC, model_id ASC
+      `).all();
+      for (const dr of disabledRows) {
+        const rawPlatform = String(dr.platform);
+        const modelId = String(dr.model_id);
+        const resolved = customResolver.resolveForModel(rawPlatform, dr.endpoint_scope, dr.key_id);
+        if (!providerMetaByKey.has(resolved.providerKey)) providerMetaByKey.set(resolved.providerKey, resolved);
+        const key = `${rawPlatform}\0${modelId}`;
+        disabledMerged.set(key, {
+          modelDbId: dr.model_db_id != null ? Number(dr.model_db_id) : null,
+          platform: rawPlatform,
+          providerKey: resolved.providerKey,
+          modelId,
+          displayName: String(dr.display_name || modelId),
+          sizeLabel: dr.size_label ? String(dr.size_label) : null,
+          contextWindow: dr.context_window != null ? Number(dr.context_window) : null,
+          category: 'catalogDisabled',
+          source: dr.source ? String(dr.source) : 'catalog',
+          reason: null,
+          catalogAck: false,
+          tombstonedAt: null,
+          presentInModelsTable: true,
+        });
+      }
+    } catch {}
+  }
+
+  try {
+    const tombCols = getTableColumns(db, 'catalog_model_tombstones');
+    if (tombCols.has('platform') && tombCols.has('model_id')) {
+      const whereKind = tombCols.has('kind') ? "WHERE kind = 'chat'" : '';
+      const selTombSource = tombCols.has('source') ? 'source' : "'user' AS source";
+      const selTombReason = tombCols.has('reason') ? 'reason' : 'NULL AS reason';
+      const selTombAck = tombCols.has('catalog_ack') ? 'catalog_ack' : '0 AS catalog_ack';
+      const selTombCreated = tombCols.has('created_at') ? 'created_at' : 'NULL AS created_at';
+      const tombRows = db.prepare(`
+        SELECT platform, model_id, ${selTombSource}, ${selTombReason}, ${selTombAck}, ${selTombCreated}
+        FROM catalog_model_tombstones
+        ${whereKind}
+      `).all();
+      for (const tr of tombRows) {
+        const rawPlatform = String(tr.platform);
+        const modelId = String(tr.model_id);
+        const key = `${rawPlatform}\0${modelId}`;
+        const source = tr.source ? String(tr.source) : 'user';
+        const category = source === 'upstream_eol' ? 'retiredUpstream' : 'userDeleted';
+        const prev = disabledMerged.get(key);
+        const resolved = prev
+          ? null
+          : customResolver.resolveForModel(rawPlatform, '', null);
+        const providerKey = prev?.providerKey || resolved.providerKey;
+        if (resolved && !providerMetaByKey.has(providerKey)) providerMetaByKey.set(providerKey, resolved);
+        disabledMerged.set(key, {
+          modelDbId: prev?.modelDbId ?? null,
+          platform: rawPlatform,
+          providerKey,
+          modelId,
+          displayName: prev?.displayName || modelId,
+          sizeLabel: prev?.sizeLabel || null,
+          contextWindow: prev?.contextWindow ?? null,
+          category,
+          source,
+          reason: tr.reason ? String(tr.reason).trim() || null : null,
+          catalogAck: Boolean(Number(tr.catalog_ack ?? 0)),
+          tombstonedAt: tr.created_at ? String(tr.created_at) : null,
+          presentInModelsTable: Boolean(prev?.presentInModelsTable),
+        });
+      }
+    }
+  } catch {}
+
+  const disabledByProviderKey = new Map();
+  const catRank = { retiredUpstream: 0, catalogDisabled: 1, userDeleted: 2 };
+  for (const item of disabledMerged.values()) {
+    const pk = item.providerKey;
+    if (!disabledByProviderKey.has(pk)) disabledByProviderKey.set(pk, []);
+    disabledByProviderKey.get(pk).push(item);
+  }
+  for (const list of disabledByProviderKey.values()) {
+    list.sort((a, b) =>
+      (catRank[a.category] ?? 9) - (catRank[b.category] ?? 9)
+      || String(a.displayName || a.modelId).localeCompare(String(b.displayName || b.modelId)));
+  }
+
   const byProviderKey = new Map();
-  const providerMetaByKey = new Map();
   const dropdownSet = new Set();
   for (const r of rows) {
     const rawPlatform = String(r.platform);
@@ -1237,6 +1498,7 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       displayName: String(r.display_name || modelId),
       sizeLabel: String(r.size_label || ''),
       monthlyTokenBudget: String(r.monthly_token_budget || ''),
+      source: String(r.source || 'catalog'),
       rpmLimit: r.rpm_limit != null ? Number(r.rpm_limit) : null,
       rpdLimit: r.rpd_limit != null ? Number(r.rpd_limit) : null,
       tpmLimit: r.tpm_limit != null ? Number(r.tpm_limit) : null,
@@ -1257,6 +1519,13 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
     const hasServableKey = hasApiKeysTable ? keyStats.activeKeys > 0 : true;
     if (hasServableKey && inChain && !isRetired) {
       dropdownSet.add(modelId);
+    }
+  }
+
+  // Ensure any providerKey with activeKeys > 0 is included even with 0 active models
+  for (const [pk, st] of keyStatsByProviderKey.entries()) {
+    if (st.activeKeys > 0 && !byProviderKey.has(pk)) {
+      byProviderKey.set(pk, []);
     }
   }
 
@@ -1292,6 +1561,7 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       : keyStats.totalKeys > 0
         ? 'disabled'
         : 'missing';
+    const disabledModels = disabledByProviderKey.get(providerKey) || [];
     const missingLimitsCount = models.filter(
       (m) => m.rpmLimit == null && m.rpdLimit == null && m.tpmLimit == null && m.tpdLimit == null,
     ).length;
@@ -1315,7 +1585,9 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       totalKeys: keyStats.totalKeys,
       activeKeys: keyStats.activeKeys,
       hasActiveKey: keyStats.activeKeys > 0,
+      keys: keysByProviderKey.get(providerKey) || [],
       modelCount: models.length,
+      disabledCount: disabledModels.length,
       missingLimitsCount,
       overrideCount,
       savedUrls,
@@ -1324,6 +1596,7 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       savedManualText,
       supportsPublicApi: rawPlatform === 'openrouter' || rawPlatform === 'sambanova',
       models,
+      disabledModels,
     };
   }).sort((a, b) => {
     const ordDiff = (statusOrder[a.keyStatus] ?? 9) - (statusOrder[b.keyStatus] ?? 9);
@@ -1337,12 +1610,388 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
     disabledKeyProviders: providers.filter((p) => p.keyStatus === 'disabled').length,
     missingKeyProviders: providers.filter((p) => p.keyStatus === 'missing').length,
     totalModels: providers.reduce((s, p) => s + p.modelCount, 0),
+    disabledModels: providers.reduce((s, p) => s + p.disabledCount, 0),
     missingLimitsModels: providers.reduce((s, p) => s + p.missingLimitsCount, 0),
     overrideModels: providers.reduce((s, p) => s + p.overrideCount, 0),
     dropdownModelsCount: modelsForDropdown.length,
   };
 
   return { providers, modelsForDropdown, summary };
+}
+
+const NON_DISCOVERABLE_PLATFORMS = new Set([
+  'cloudflare', 'aihorde', 'puter', 'hfspaces', 'apify', 'nutrient', 'sail',
+  'moondream', 'roboflow', 'elevenlabs', 'speechify', 'rime', 'cartesia',
+  'typecast', 'speechflow', 'sttai', 'freetts', 'silvr', 'cloudinary',
+  'nyckel', 'apiverve', 'replicavox', 'halx', 'aisense', 'classifierdev',
+  'tanod', 'tavily', 'exa', 'firecrawl', 'linkup', 'parallel', 'keenable',
+  'outcrawl', 'tinyfish', 'serpapi', 'serpsearch', 'brave',
+]);
+
+const VALID_MODEL_KINDS = new Set(['chat', 'embedding', 'image', 'audio', 'transcription', 'video', 'other']);
+
+function classifyDiscoveredModelKind(id, entry = null) {
+  if (entry && typeof entry.kind === 'string' && VALID_MODEL_KINDS.has(entry.kind)) {
+    return entry.kind;
+  }
+  if (entry && Array.isArray(entry.supportedGenerationMethods)) {
+    const methods = entry.supportedGenerationMethods.map((m) => String(m));
+    if (!methods.includes('generateContent')) {
+      return methods.includes('embedContent') ? 'embedding' : 'other';
+    }
+  }
+  if (entry && Array.isArray(entry.endpoints)) {
+    const eps = entry.endpoints.map((e) => String(e).toLowerCase());
+    if (!eps.includes('chat') && !eps.includes('generate')) {
+      return eps.includes('embed') ? 'embedding' : 'other';
+    }
+  }
+  const s = String(id || '');
+  if (/embed|bge-|text-embedding|jina-embeddings|e5-/i.test(s)) return 'embedding';
+  if (/whisper|transcri|stt|asr/i.test(s)) return 'transcription';
+  if (/tts|speech|voice|audio-gen/i.test(s)) return 'audio';
+  if (/imagen|dall-e|flux|stable-diffusion|sdxl|midjourney|image-gen|diffusion/i.test(s)) return 'image';
+  if (/veo|sora|video|kling|runway|luma/i.test(s)) return 'video';
+  return 'chat';
+}
+
+function parseDiscoveredModelsPayload(rawPlatform, jsonData) {
+  const plat = String(rawPlatform || '').toLowerCase();
+  const seen = new Set();
+  const results = [];
+  const pushModel = (item) => {
+    const id = String(item?.id || '').trim();
+    if (!id || seen.has(id) || results.length >= 500) return;
+    seen.add(id);
+    results.push({
+      id,
+      displayName: item.displayName ? String(item.displayName).trim() : null,
+      ownedBy: item.ownedBy ? String(item.ownedBy).trim() : null,
+      contextWindow: (typeof item.contextWindow === 'number' && Number.isFinite(item.contextWindow) && item.contextWindow > 0)
+        ? Math.round(item.contextWindow)
+        : null,
+      vision: typeof item.vision === 'boolean' ? item.vision : false,
+      isFree: typeof item.isFree === 'boolean' ? item.isFree : null,
+      priceNote: item.priceNote ? String(item.priceNote).trim() : null,
+      kind: VALID_MODEL_KINDS.has(item.kind) ? item.kind : 'chat',
+    });
+  };
+
+  if (plat === 'google') {
+    const list = Array.isArray(jsonData?.models) ? jsonData.models : [];
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rawName = String(entry.name || entry.id || '').trim();
+      const id = rawName.replace(/^models\//i, '').trim();
+      if (!id) continue;
+      const kind = classifyDiscoveredModelKind(id, entry);
+      const cw = Number(entry.inputTokenLimit ?? entry.context_length ?? entry.contextWindow);
+      const vision = kind === 'chat' && /gemini|gemma-3|gemma-4|vision/i.test(id);
+      pushModel({
+        id,
+        displayName: entry.displayName || null,
+        ownedBy: 'google',
+        contextWindow: Number.isFinite(cw) && cw > 0 ? cw : null,
+        vision,
+        isFree: null,
+        priceNote: null,
+        kind,
+      });
+    }
+    return results;
+  }
+
+  if (plat === 'cohere') {
+    const list = Array.isArray(jsonData?.models) ? jsonData.models : (Array.isArray(jsonData?.data) ? jsonData.data : []);
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue;
+      const id = String(entry.name || entry.id || '').trim();
+      if (!id) continue;
+      const kind = classifyDiscoveredModelKind(id, entry);
+      const cw = Number(entry.context_length ?? entry.contextWindow);
+      pushModel({
+        id,
+        displayName: entry.display_name || entry.displayName || null,
+        ownedBy: 'cohere',
+        contextWindow: Number.isFinite(cw) && cw > 0 ? cw : null,
+        vision: /vision/i.test(id),
+        isFree: null,
+        priceNote: null,
+        kind,
+      });
+    }
+    return results;
+  }
+
+  const list = Array.isArray(jsonData?.data)
+    ? jsonData.data
+    : (Array.isArray(jsonData?.models) ? jsonData.models : (Array.isArray(jsonData) ? jsonData : []));
+
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = String(entry.id || entry.name || '').trim();
+    if (!id) continue;
+    const kind = classifyDiscoveredModelKind(id, entry);
+    const rawCw = entry.context_length ?? entry.context_window ?? entry.max_model_len ?? entry.input_token_limit ?? entry.top_provider?.context_length ?? entry.contextWindow;
+    const cw = rawCw != null ? Number(rawCw) : NaN;
+
+    let vision = false;
+    if (typeof entry.vision === 'boolean') {
+      vision = entry.vision;
+    } else if (Array.isArray(entry.architecture?.input_modalities)) {
+      vision = entry.architecture.input_modalities.some((m) => String(m).toLowerCase() === 'image');
+    } else if (typeof entry.architecture?.modality === 'string') {
+      vision = /image/i.test(entry.architecture.modality.split('->')[0] || '');
+    } else if (Array.isArray(entry.modalities)) {
+      vision = entry.modalities.some((m) => String(m).toLowerCase() === 'image');
+    } else if (kind === 'chat') {
+      vision = /(?:^|[-/_:])(?:vl|vision|pixtral|llava|gemma-3|gemma-4|gemini|gpt-4o|claude-3|claude-4|omni)(?:$|[-/_:\d])/i.test(id);
+    }
+
+    let isFree = null;
+    let priceNote = null;
+    if (entry.pricing && typeof entry.pricing === 'object') {
+      const pPrompt = String(entry.pricing.prompt ?? '');
+      const pComp = String(entry.pricing.completion ?? '');
+      if (pPrompt !== '' && pComp !== '') {
+        if (Number(pPrompt) === 0 && Number(pComp) === 0) {
+          isFree = true;
+          priceNote = 'free ($0)';
+        } else {
+          isFree = false;
+          priceNote = `in:${pPrompt} out:${pComp}`;
+        }
+      }
+    } else if (/:free$|-free$/i.test(id)) {
+      isFree = true;
+      priceNote = ':free';
+    }
+
+    pushModel({
+      id,
+      displayName: entry.display_name || entry.displayName || null,
+      ownedBy: entry.owned_by || entry.ownedBy || null,
+      contextWindow: Number.isFinite(cw) && cw > 0 ? cw : null,
+      vision,
+      isFree,
+      priceNote,
+      kind,
+    });
+  }
+  return results;
+}
+
+async function fetchBuiltinProviderModels({ rawPlatform, apiUrl, apiKey, timeoutMs = 20_000 }) {
+  const plat = String(rawPlatform || '').toLowerCase();
+  let currentUrl;
+  const headers = { Accept: 'application/json' };
+  if (plat === 'google') {
+    currentUrl = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000';
+    if (apiKey && apiKey !== 'no-key') {
+      headers['x-goog-api-key'] = apiKey;
+    }
+  } else {
+    const base = String(apiUrl || '').trim().replace(/\/+$/, '');
+    if (!base) {
+      return { ok: false, status: 400, error: 'URL base API non disponibile per questo provider.' };
+    }
+    currentUrl = /\/models$/i.test(base) ? base : `${base}/models`;
+    if (apiKey && apiKey !== 'no-key') {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+  }
+
+  let initialOrigin;
+  try {
+    const u = await assertSafeExternalUrl(currentUrl);
+    initialOrigin = u.origin;
+  } catch (err) {
+    return { ok: false, status: 400, error: err?.message || 'URL provider non consentito' };
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    let hops = 0;
+    while (true) {
+      await assertSafeExternalUrl(currentUrl);
+      const res = await fetch(currentUrl, {
+        method: 'GET',
+        headers,
+        redirect: 'manual',
+        signal: ctrl.signal,
+      });
+
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        if (hops >= 3) {
+          return { ok: false, status: 502, error: 'Troppi redirect dal provider (max 3).' };
+        }
+        const location = res.headers.get('location');
+        if (!location) {
+          return { ok: false, status: 502, error: `Redirect HTTP ${res.status} privo di header Location.` };
+        }
+        const nextUrl = new URL(location, currentUrl).toString();
+        const nextParsed = await assertSafeExternalUrl(nextUrl);
+        if (nextParsed.origin !== initialOrigin) {
+          delete headers.Authorization;
+          delete headers['x-goog-api-key'];
+        }
+        currentUrl = nextParsed.toString();
+        hops += 1;
+        continue;
+      }
+
+      const text = await readResponseTextCapped(res, 10_000_000);
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          status: 401,
+          upstreamAuthError: true,
+          error: `Credenziali provider rifiutate (HTTP ${res.status}).`,
+        };
+      }
+      if (!res.ok) {
+        return { ok: false, status: res.status, error: `Provider HTTP ${res.status}: ${text.slice(0, 180)}` };
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return { ok: false, status: 502, error: 'Risposta provider non JSON valida.' };
+      }
+      return { ok: true, models: parseDiscoveredModelsPayload(plat, parsed) };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      status: err?.name === 'AbortError' ? 504 : 502,
+      error: err?.name === 'AbortError' ? 'Timeout interrogazione provider' : (err?.message || String(err)),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildDiscoveryCrossReference(localActive = [], localDisabled = [], liveModels = [], checkedLive = false) {
+  const activeById = new Map();
+  for (const m of localActive) {
+    if (m?.modelId) activeById.set(String(m.modelId), m);
+  }
+  const disabledById = new Map();
+  for (const m of localDisabled) {
+    if (m?.modelId) disabledById.set(String(m.modelId), m);
+  }
+  const liveById = new Map();
+  if (checkedLive) {
+    for (const lm of liveModels) {
+      if (lm?.id) liveById.set(String(lm.id), lm);
+    }
+  }
+
+  const allIds = new Set([...activeById.keys(), ...disabledById.keys(), ...liveById.keys()]);
+  const items = [];
+  for (const modelId of allIds) {
+    const act = activeById.get(modelId) || null;
+    const dis = disabledById.get(modelId) || null;
+    const live = liveById.get(modelId) || null;
+    const seenLive = Boolean(checkedLive && live);
+
+    if (act) {
+      items.push({
+        status: 'active',
+        modelDbId: act.modelDbId ?? null,
+        platform: act.platform || null,
+        modelId,
+        displayName: act.displayName || live?.displayName || modelId,
+        sizeLabel: act.sizeLabel || null,
+        contextWindow: act.contextWindow ?? live?.contextWindow ?? null,
+        supportsVision: Boolean(act.supportsVision),
+        supportsTools: Boolean(act.supportsTools),
+        source: act.source || 'catalog',
+        inChain: Boolean(act.inChain),
+        isRetired: Boolean(act.isRetired),
+        disabledCategory: null,
+        reason: null,
+        catalogAck: false,
+        presentInModelsTable: true,
+        seenLive,
+        kind: live?.kind || classifyDiscoveredModelKind(modelId, live),
+        isFree: live?.isFree ?? null,
+        priceNote: live?.priceNote ?? null,
+        ownedBy: live?.ownedBy ?? null,
+      });
+    } else if (dis) {
+      items.push({
+        status: 'disabled',
+        modelDbId: dis.modelDbId ?? null,
+        platform: dis.platform || null,
+        modelId,
+        displayName: dis.displayName || live?.displayName || modelId,
+        sizeLabel: dis.sizeLabel || null,
+        contextWindow: dis.contextWindow ?? live?.contextWindow ?? null,
+        supportsVision: Boolean(live?.vision),
+        supportsTools: false,
+        source: dis.source || null,
+        inChain: false,
+        isRetired: dis.category === 'retiredUpstream',
+        disabledCategory: dis.category || 'catalogDisabled',
+        reason: dis.reason || null,
+        catalogAck: Boolean(dis.catalogAck),
+        presentInModelsTable: Boolean(dis.presentInModelsTable),
+        seenLive,
+        kind: live?.kind || classifyDiscoveredModelKind(modelId, live),
+        isFree: live?.isFree ?? null,
+        priceNote: live?.priceNote ?? null,
+        ownedBy: live?.ownedBy ?? null,
+      });
+    } else if (live) {
+      items.push({
+        status: 'unregistered',
+        modelDbId: null,
+        platform: null,
+        modelId,
+        displayName: live.displayName || modelId,
+        sizeLabel: null,
+        contextWindow: live.contextWindow ?? null,
+        supportsVision: Boolean(live.vision),
+        supportsTools: false,
+        source: null,
+        inChain: false,
+        isRetired: false,
+        disabledCategory: null,
+        reason: null,
+        catalogAck: false,
+        presentInModelsTable: false,
+        seenLive: true,
+        kind: live.kind || classifyDiscoveredModelKind(modelId, live),
+        isFree: live.isFree ?? null,
+        priceNote: live.priceNote ?? null,
+        ownedBy: live.ownedBy ?? null,
+      });
+    }
+  }
+
+  const groupRank = (item) => {
+    if (item.status === 'disabled' && item.seenLive) return 0;
+    if (item.status === 'unregistered' && item.kind === 'chat') return 1;
+    if (item.status === 'unregistered' && item.kind !== 'chat') return 2;
+    if (item.status === 'active') return 3;
+    return 4;
+  };
+  items.sort((a, b) =>
+    groupRank(a) - groupRank(b)
+    || String(a.displayName || a.modelId).localeCompare(String(b.displayName || b.modelId)));
+
+  const counts = {
+    total: items.length,
+    active: items.filter((i) => i.status === 'active').length,
+    disabled: items.filter((i) => i.status === 'disabled').length,
+    disabledSeenLive: items.filter((i) => i.status === 'disabled' && i.seenLive).length,
+    unregistered: items.filter((i) => i.status === 'unregistered').length,
+    unregisteredChat: items.filter((i) => i.status === 'unregistered' && i.kind === 'chat').length,
+  };
+
+  return { counts, items };
 }
 
 function stripHtmlToText(html) {
@@ -5519,6 +6168,219 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // 7c-bis. REST Admin Bridge: Create model (POST /api/models)
+  if (req.method === 'POST' && url.pathname === '/api/admin/models') {
+    (async () => {
+      const parsed = await readJsonBody(req, { maxBytes: 64_000 });
+      const { payload, error } = sanitizeCreateModelPayload(parsed);
+      if (error) {
+        sendJson(400, { error });
+        return;
+      }
+      const r = await adminFetch(authUser, 'POST', '/api/models', payload, 20_000);
+      if (r.status === 409) {
+        return sendJson(409, { error: 'Questo modello esiste già nel database per questo provider (controlla i modelli attivi o spenti).' });
+      }
+      if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+      sendJson(201, r.data);
+    })().catch((err) => {
+      const code = err?.statusCode || 400;
+      sendJson(code, { error: err?.message || 'JSON non valido', ...(err?.details ? { details: err.details } : {}) });
+    });
+    return;
+  }
+
+  // 7c-ter. REST Admin Bridge: Sync catalog (POST /api/premium/sync)
+  if (req.method === 'POST' && url.pathname === '/api/admin/catalog/sync') {
+    (async () => {
+      const r = await adminFetch(authUser, 'POST', '/api/premium/sync', null, 30_000);
+      if (!r.ok) return sendJson(r.status, { error: r.error, adminSessionExpired: Boolean(r.adminSessionExpired) });
+      sendJson(200, r.data);
+    })().catch((err) => sendJson(500, { error: err.message }));
+    return;
+  }
+
+  // 7c-quater. Provider model discovery & cross-reference (read-only SQLite + optional live probe)
+  if (req.method === 'POST' && url.pathname === '/api/admin/providers/discover-models') {
+    (async () => {
+      const input = await readJsonBody(req, { maxBytes: 64_000 });
+      const providerKey = String(input?.providerKey || '').trim().toLowerCase();
+      if (!providerKey) return sendJson(400, { error: 'Campo `providerKey` obbligatorio' });
+      const requestedKeyId = (input?.keyId !== undefined && input?.keyId !== null && input?.keyId !== '')
+        ? Number(input.keyId)
+        : null;
+      const runLive = Boolean(input?.runLive);
+
+      const db = getDbInstance();
+      if (!db) return sendJson(503, { error: 'Database SQLite non disponibile' });
+      let inv;
+      try { inv = computeLimitsInventory(db); } finally { if (typeof db.close === 'function') db.close(); }
+
+      const prov = inv.providers.find((p) => p.providerKey === providerKey || p.platform === providerKey);
+      if (!prov) return sendJson(404, { error: `Provider "${providerKey}" non trovato` });
+
+      const discoverySupported = prov.isCustom || !NON_DISCOVERABLE_PLATFORMS.has(prov.rawPlatform);
+      const warnings = [];
+      let checkedLive = false;
+      let liveModels = [];
+      let liveError = null;
+      let upstreamAuthError = false;
+      let usedKeyId = null;
+
+      if (runLive) {
+        if (!discoverySupported) {
+          liveError = `La discovery live non è supportata per il provider "${prov.rawPlatform}".`;
+        } else if (prov.isCustom) {
+          const activeKeys = (prov.keys || []).filter((k) => k.isActive);
+          let chosen = null;
+          if (requestedKeyId != null && Number.isInteger(requestedKeyId) && requestedKeyId > 0) {
+            chosen = activeKeys.find((k) => k.id === requestedKeyId) || null;
+            if (!chosen) {
+              liveError = 'Chiave custom selezionata non attiva o non valida per questo provider.';
+            }
+          } else {
+            chosen = activeKeys[0] || null;
+            if (!chosen) {
+              liveError = 'Nessuna chiave custom attiva disponibile per la discovery.';
+            }
+          }
+          if (chosen) {
+            usedKeyId = chosen.id;
+            const r = await adminFetch(authUser, 'POST', '/api/keys/custom/discover-models', { keyId: chosen.id }, 35_000);
+            if (r.adminSessionExpired) {
+              return sendJson(401, { error: r.error, adminSessionExpired: true });
+            }
+            if (!r.ok) {
+              liveError = r.error || 'Discovery custom fallita';
+              upstreamAuthError = Boolean(r.upstreamAuthError);
+            } else {
+              const rawModels = Array.isArray(r.data?.models) ? r.data.models : [];
+              liveModels = rawModels
+                .filter((m) => m && typeof m.id === 'string' && m.id.trim())
+                .map((m) => ({
+                  id: m.id.trim(),
+                  displayName: m.displayName ? String(m.displayName).trim() : null,
+                  ownedBy: m.ownedBy ? String(m.ownedBy).trim() : null,
+                  contextWindow: (typeof m.contextWindow === 'number' && Number.isFinite(m.contextWindow) && m.contextWindow > 0)
+                    ? Math.round(m.contextWindow)
+                    : null,
+                  vision: Boolean(m.vision),
+                  isFree: typeof m.isFree === 'boolean' ? m.isFree : null,
+                  priceNote: m.priceNote ? String(m.priceNote).trim() : null,
+                  kind: classifyDiscoveredModelKind(m.id, m),
+                }));
+              checkedLive = true;
+            }
+          }
+        } else {
+          // Built-in provider live discovery
+          const keysRes = await adminFetch(authUser, 'GET', '/api/keys', null, 15_000);
+          if (keysRes.adminSessionExpired) {
+            return sendJson(401, { error: keysRes.error, adminSessionExpired: true });
+          }
+          if (!keysRes.ok) {
+            liveError = keysRes.error || 'Impossibile leggere i metadati delle chiavi via REST Admin.';
+          } else {
+            const adminKeys = Array.isArray(keysRes.data)
+              ? keysRes.data
+              : (Array.isArray(keysRes.data?.keys) ? keysRes.data.keys : []);
+            const activeLocalKeys = (prov.keys || []).filter((k) => k.isActive);
+            let chosenLocal = null;
+            if (requestedKeyId != null && Number.isInteger(requestedKeyId) && requestedKeyId > 0) {
+              chosenLocal = activeLocalKeys.find((k) => k.id === requestedKeyId) || null;
+              if (!chosenLocal) liveError = 'Chiave selezionata non attiva o non valida per questo provider.';
+            } else {
+              chosenLocal = activeLocalKeys[0] || null;
+              if (!chosenLocal) liveError = 'Nessuna chiave attiva disponibile per questo provider.';
+            }
+
+            if (chosenLocal) {
+              usedKeyId = chosenLocal.id;
+              const adminMeta = adminKeys.find((k) => Number(k?.id) === chosenLocal.id)
+                || adminKeys.find((k) => String(k?.platform || '').toLowerCase() === prov.rawPlatform && k?.enabled !== false && k?.status !== 'invalid');
+              const apiUrl = String(adminMeta?.apiUrl || adminMeta?.baseUrl || chosenLocal.baseUrl || '').trim();
+              const keyHex = resolveFreeLlmEncryptionKey();
+              if (!keyHex) {
+                liveError = 'ENCRYPTION_KEY non configurata o non valida (richiesti 64 caratteri hex) per decifrare la chiave built-in.';
+              } else {
+                const dbKey = getDbInstance();
+                if (!dbKey) {
+                  liveError = 'Database SQLite non disponibile per leggere la chiave.';
+                } else {
+                  let keyRow = null;
+                  try {
+                    const kc = getTableColumns(dbKey, 'api_keys');
+                    const selProxy = kc.has('proxy_encrypted')
+                      ? "CASE WHEN proxy_encrypted IS NOT NULL AND proxy_encrypted <> '' THEN 1 ELSE 0 END AS has_proxy"
+                      : '0 AS has_proxy';
+                    keyRow = dbKey.prepare(`SELECT id, platform, encrypted_key, iv, auth_tag, ${selProxy} FROM api_keys WHERE id = ?`).get(chosenLocal.id);
+                  } catch {
+                    keyRow = null;
+                  } finally {
+                    if (typeof dbKey.close === 'function') dbKey.close();
+                  }
+
+                  if (!keyRow) {
+                    liveError = 'Riga chiave API non trovata nel database.';
+                  } else {
+                    if (keyRow.has_proxy) {
+                      warnings.push('Questa chiave ha un proxy configurato in FreeLLMAPI: la richiesta live diretta dalla Console non lo utilizza.');
+                    }
+                    let decryptedKey = null;
+                    try {
+                      decryptedKey = decryptStoredApiKey(keyRow, keyHex);
+                    } catch (err) {
+                      liveError = err?.message || 'Decifratura chiave API fallita.';
+                    }
+                    if (decryptedKey !== null) {
+                      const probe = await fetchBuiltinProviderModels({
+                        rawPlatform: prov.rawPlatform,
+                        apiUrl,
+                        apiKey: decryptedKey,
+                        timeoutMs: 20_000,
+                      });
+                      decryptedKey = null;
+                      if (!probe.ok) {
+                        liveError = probe.error || 'Discovery built-in fallita';
+                        upstreamAuthError = Boolean(probe.upstreamAuthError);
+                      } else {
+                        liveModels = probe.models || [];
+                        checkedLive = true;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const crossRef = buildDiscoveryCrossReference(prov.models, prov.disabledModels, liveModels, checkedLive);
+      sendJson(200, {
+        providerKey: prov.providerKey,
+        rawPlatform: prov.rawPlatform,
+        providerLabel: prov.providerLabel,
+        isCustom: prov.isCustom,
+        keyId: usedKeyId,
+        keys: prov.keys || [],
+        discoverySupported,
+        checkedLive,
+        liveCount: checkedLive ? liveModels.length : 0,
+        liveError,
+        upstreamAuthError,
+        usedKeyId,
+        warnings,
+        counts: crossRef.counts,
+        items: crossRef.items,
+      });
+    })().catch((err) => {
+      const code = err?.statusCode || 500;
+      sendJson(code, { error: err?.statusCode ? err.message : 'Errore durante discovery modelli' });
+    });
+    return;
+  }
+
   // 7f. Limits Sync tab: read inventory + saved provider doc URLs
   if (req.method === 'GET' && url.pathname === '/api/limits') {
     const db = getDbInstance();
@@ -5534,6 +6396,7 @@ const server = http.createServer((req, res) => {
           disabledKeyProviders: 0,
           missingKeyProviders: 0,
           totalModels: 0,
+          disabledModels: 0,
           missingLimitsModels: 0,
           overrideModels: 0,
           dropdownModelsCount: 0,
@@ -5658,6 +6521,7 @@ const server = http.createServer((req, res) => {
       try { inv = computeLimitsInventory(db); } finally { if (typeof db.close === 'function') db.close(); }
       const prov = inv.providers.find((p) => p.providerKey === platform || p.platform === platform);
       if (!prov) return sendJson(404, { error: `Nessun modello attivo trovato per "${platform}"` });
+      if (prov.models.length === 0) return sendJson(400, { error: 'Nessun modello attivo su cui estrarre limiti per questo provider.' });
 
       const modelFilter = input.model ? String(input.model).trim() : 'auto';
       const useDecision = Boolean(input.useDecision);
@@ -5957,6 +6821,12 @@ export {
   buildBenchmarksSnapshot,
   matchModelsWithBenchmarks,
   sanitizeModelPatchPayload,
+  sanitizeCreateModelPayload,
+  resolveFreeLlmEncryptionKey,
+  decryptStoredApiKey,
+  classifyDiscoveredModelKind,
+  parseDiscoveredModelsPayload,
+  buildDiscoveryCrossReference,
   isSafeExternalHttpUrl,
   looksLikeHtmlDocument,
   smartFetchDocText,

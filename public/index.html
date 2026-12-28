@@ -1222,6 +1222,194 @@
     </main>
   </div>
 
+  <!-- Popup 1: Provider Models & Live Discovery Modal -->
+  <div id="provider-discovery-modal" class="hidden fixed inset-0 z-40 flex items-center justify-center bg-black/50 dark:bg-black/70 backdrop-blur-[2px] p-4" role="dialog" aria-modal="true" aria-labelledby="discovery-modal-title" onclick="if (event.target === event.currentTarget) closeModal('provider-discovery-modal')">
+    <div class="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl border bg-card text-foreground shadow-2xl overflow-hidden">
+      <!-- Header -->
+      <div class="flex items-start justify-between gap-3 px-5 py-4 border-b">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span id="discovery-modal-color" class="size-3 rounded-xs shrink-0 bg-muted"></span>
+          <div class="min-w-0">
+            <h2 id="discovery-modal-title" class="text-base font-semibold leading-tight text-foreground truncate">Modelli &amp; Discovery</h2>
+            <p id="discovery-modal-subtitle" class="text-xs font-mono text-muted-foreground truncate mt-0.5"></p>
+          </div>
+        </div>
+        <button type="button" onclick="closeModal('provider-discovery-modal')" aria-label="Chiudi finestra"
+          class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <svg aria-hidden="true" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- Action bar -->
+      <div class="flex flex-wrap items-center gap-2 px-5 py-3 border-b bg-muted/20 dark:bg-background/30">
+        <button type="button" id="discovery-scan-btn" onclick="runDiscoveryScan(true)"
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <svg id="discovery-scan-icon" aria-hidden="true" class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          <span id="discovery-scan-label">Scansiona endpoint live</span>
+        </button>
+        <button type="button" id="discovery-catalog-sync-btn" onclick="runCatalogSyncFromModal(this)"
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <svg aria-hidden="true" class="size-3.5 shrink-0 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/></svg>
+          <span>Check catalog updates</span>
+        </button>
+        <button type="button" id="discovery-add-btn" onclick="openAddModelFromDiscovery()"
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ml-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <span>+ Personalizzato</span>
+        </button>
+      </div>
+
+      <!-- Body -->
+      <div class="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3">
+        <!-- Status / Warnings Banner -->
+        <div id="discovery-banner" class="space-y-2"></div>
+
+        <!-- Filter bar -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1 rounded-xl border p-0.5 bg-muted/40 dark:bg-background/50" role="group" aria-label="Filtra modelli discovery">
+            <button type="button" data-disc-filter="all" aria-pressed="true" onclick="setDiscoveryFilter('all')"
+              class="discovery-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer bg-foreground text-background font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Tutti</button>
+            <button type="button" data-disc-filter="active" aria-pressed="false" onclick="setDiscoveryFilter('active')"
+              class="discovery-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Attivi</button>
+            <button type="button" data-disc-filter="disabled" aria-pressed="false" onclick="setDiscoveryFilter('disabled')"
+              class="discovery-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Spenti / Ritirati</button>
+            <button type="button" data-disc-filter="unregistered" aria-pressed="false" onclick="setDiscoveryFilter('unregistered')"
+              class="discovery-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Nuovi live</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5 flex-1 sm:flex-none justify-end">
+            <input type="search" id="discovery-search-input" oninput="onDiscoverySearchInput(this.value)" placeholder="Cerca modello o ID..."
+              aria-label="Cerca modello nella finestra discovery"
+              class="h-8 w-full sm:w-52 rounded-lg border bg-background px-2.5 text-xs placeholder:text-muted-foreground/80 focus:outline-none focus:ring-1 focus:ring-ring" />
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none shrink-0">
+              <button type="button" id="discovery-chat-only-switch" role="switch" aria-checked="true" onclick="toggleDiscoveryChatOnly()"
+                class="relative inline-flex items-center h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 bg-foreground border-foreground">
+                <span id="discovery-chat-only-thumb" class="pointer-events-none inline-block size-3.5 rounded-full bg-background shadow-xs transition-transform translate-x-[18px]"></span>
+              </button>
+              <span class="text-xs text-muted-foreground">Solo chat</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Scrollable model list -->
+        <div id="discovery-list" class="max-h-[55vh] overflow-y-auto divide-y border rounded-xl bg-muted/20 dark:bg-background/30">
+          <div class="p-8 text-center text-xs text-muted-foreground">Caricamento modelli…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Popup 2: Add Custom Model Modal -->
+  <div id="add-custom-model-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-[2px] p-4" role="dialog" aria-modal="true" aria-labelledby="add-model-modal-title" onclick="if (event.target === event.currentTarget) closeModal('add-custom-model-modal')">
+    <form id="add-custom-model-form" onsubmit="submitAddCustomModel(event)" class="w-full max-w-lg max-h-[90vh] flex flex-col rounded-2xl border bg-card text-foreground shadow-2xl overflow-hidden" novalidate>
+      <!-- Header -->
+      <div class="flex items-center justify-between gap-3 px-5 py-4 border-b">
+        <h2 id="add-model-modal-title" class="text-base font-semibold text-foreground">Aggiungi modello personalizzato</h2>
+        <button type="button" onclick="closeModal('add-custom-model-modal')" aria-label="Chiudi finestra"
+          class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <svg aria-hidden="true" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- Form body -->
+      <div class="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+        <div class="space-y-1">
+          <label for="add-model-platform" class="text-xs font-medium text-foreground">Provider</label>
+          <select id="add-model-platform" onchange="onAddModelPlatformChange()"
+            class="h-9 w-full rounded-lg border bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring">
+          </select>
+        </div>
+
+        <div id="add-model-key-wrap" class="hidden space-y-1">
+          <label for="add-model-key-id" class="text-xs font-medium text-foreground">Endpoint personalizzato</label>
+          <select id="add-model-key-id"
+            class="h-9 w-full rounded-lg border bg-background px-2.5 text-xs text-foreground font-mono focus:outline-none focus:ring-2 focus:ring-ring">
+          </select>
+        </div>
+
+        <div class="space-y-1">
+          <label for="add-model-id" class="text-xs font-medium text-foreground">ID modello <span class="text-destructive">*</span></label>
+          <input type="text" id="add-model-id" required placeholder="e.g. meta-llama/llama-3.3-70b-instruct"
+            class="h-9 w-full rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring" />
+        </div>
+
+        <div class="space-y-1">
+          <label for="add-model-display-name" class="text-xs font-medium text-foreground">Nome visualizzato</label>
+          <input type="text" id="add-model-display-name" placeholder="e.g. Llama 3.3 70B (Custom)"
+            class="h-9 w-full rounded-lg border bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring" />
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="space-y-1">
+            <label for="add-model-context" class="text-xs font-medium text-foreground">Finestra di contesto (token)</label>
+            <input type="number" id="add-model-context" min="1" step="1" placeholder="e.g. 128000"
+              class="h-9 w-full rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring" />
+          </div>
+          <div class="space-y-1">
+            <label for="add-model-budget" class="text-xs font-medium text-foreground">Budget mensile di token</label>
+            <input type="text" id="add-model-budget" placeholder="~30M"
+              class="h-9 w-full rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring" />
+          </div>
+        </div>
+
+        <div class="space-y-2 pt-1">
+          <div class="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">LIMITI DI FREQUENZA (FACOLTATIVO)</div>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="space-y-1">
+              <label for="add-model-rpm" class="text-[11px] font-medium text-muted-foreground">RPM</label>
+              <input type="number" id="add-model-rpm" min="1" step="1" placeholder="—"
+                class="h-8 w-full rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring" />
+            </div>
+            <div class="space-y-1">
+              <label for="add-model-rpd" class="text-[11px] font-medium text-muted-foreground">RPD</label>
+              <input type="number" id="add-model-rpd" min="1" step="1" placeholder="—"
+                class="h-8 w-full rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring" />
+            </div>
+            <div class="space-y-1">
+              <label for="add-model-tpm" class="text-[11px] font-medium text-muted-foreground">TPM</label>
+              <input type="number" id="add-model-tpm" min="1" step="1" placeholder="—"
+                class="h-8 w-full rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring" />
+            </div>
+            <div class="space-y-1">
+              <label for="add-model-tpd" class="text-[11px] font-medium text-muted-foreground">TPD</label>
+              <input type="number" id="add-model-tpd" min="1" step="1" placeholder="—"
+                class="h-8 w-full rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring" />
+            </div>
+          </div>
+        </div>
+
+        <div class="space-y-2.5 pt-2 border-t">
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-xs font-medium text-foreground">Supporta chiamate a strumenti</span>
+            <button type="button" id="add-model-tools-switch" role="switch" aria-checked="true" onclick="toggleAddModelSwitch('tools')"
+              class="relative inline-flex items-center h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 bg-foreground border-foreground">
+              <span id="add-model-tools-thumb" class="pointer-events-none inline-block size-3.5 rounded-full bg-background shadow-xs transition-transform translate-x-[18px]"></span>
+            </button>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-xs font-medium text-foreground">Supporta visione</span>
+            <button type="button" id="add-model-vision-switch" role="switch" aria-checked="false" onclick="toggleAddModelSwitch('vision')"
+              class="relative inline-flex items-center h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 bg-muted border-border">
+              <span id="add-model-vision-thumb" class="pointer-events-none inline-block size-3.5 rounded-full bg-background shadow-xs transition-transform translate-x-[2px]"></span>
+            </button>
+          </div>
+        </div>
+
+        <div id="add-model-error" class="hidden rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert"></div>
+      </div>
+
+      <!-- Footer -->
+      <div class="flex items-center justify-end gap-2 px-5 py-3 border-t bg-muted/20 dark:bg-background/30">
+        <button type="button" onclick="closeModal('add-custom-model-modal')"
+          class="inline-flex h-8 items-center rounded-lg border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          Annulla
+        </button>
+        <button type="submit" id="add-model-submit-btn"
+          class="inline-flex h-8 items-center rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          Crea modello
+        </button>
+      </div>
+    </form>
+  </div>
+
   <script>
     // ── Exact FreeLLMAPI Platform Palette & Names (from routing.ts & keys/shared.tsx) ──
     const PLATFORM_COLORS = {
@@ -1455,6 +1643,11 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        if (modalStack.length > 0) {
+          e.preventDefault();
+          closeTopModal();
+          return;
+        }
         document.querySelectorAll('.chart-tooltip, .scatter-tooltip, .chart-crosshair, .chart-dot-a, .chart-dot-b').forEach((el) => {
           el.classList.add('hidden');
         });
@@ -1830,6 +2023,8 @@
       }
       const revSec = document.getElementById('limits-review-section');
       if (revSec) revSec.classList.add('hidden');
+      closeAllModals();
+      resetDiscoveryAndAddModelState();
     }
 
     function handleLogout() {
@@ -3791,10 +3986,11 @@
       const prevText = btn ? btn.innerText : '';
       if (btn) { btn.disabled = true; btn.innerText = '…'; }
       try {
+        const payload = enabled ? { enabled: true, fallbackEnabled: true } : { enabled: false };
         const res = await fetch(`/api/admin/models/${modelDbId}`, {
           method: 'PATCH',
           headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: Boolean(enabled) }),
+          body: JSON.stringify(payload),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -3803,6 +3999,7 @@
         } else {
           showConsoleToast(enabled ? `Modello #${modelDbId} riattivato` : `Modello #${modelDbId} disattivato`, 'ok');
           await fetchData(true);
+          if (lastLimitsPayload) await fetchLimits();
         }
       } catch (err) {
         showConsoleToast('Errore di rete: ' + err.message, 'error');
@@ -4429,12 +4626,29 @@
         const endpointSub = p.isCustom && p.endpointHost
           ? `<span class="text-[11px] font-mono text-muted-foreground truncate hidden sm:inline">(${escapeHtml(p.endpointHost)})</span>`
           : '';
+        const disabledCountBadge = (Number(p.disabledCount) > 0)
+          ? `<span class="rounded-4xl bg-amber-500/15 text-amber-800 dark:text-amber-300 px-2 py-0.5 text-[10px] font-mono">${formatLimitsNum(p.disabledCount)} spent${p.disabledCount === 1 ? 'o' : 'i'}</span>`
+          : '';
+        const canOpenDiscovery = Boolean(adminStatus.connected);
+        const discoveryBtnTip = canOpenDiscovery
+          ? 'Ispeziona modelli attivi, spenti ed endpoint live per questo provider'
+          : adminDisabledReason();
         const safePlatAttr = escapeHtml(JSON.stringify(p.platform));
+        const discoveryBtn = p.hasActiveKey === true
+          ? `<button type="button" ${canOpenDiscovery ? '' : 'disabled'} onclick="openProviderDiscoveryModal(${safePlatAttr})" title="${escapeHtml(discoveryBtnTip)}"
+               class="h-7 px-2.5 rounded-lg border bg-card hover:bg-muted text-[11px] font-medium inline-flex items-center gap-1.5 text-foreground transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+               <svg aria-hidden="true" class="size-3.5 shrink-0 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>
+               <span>Modelli &amp; Discovery</span>
+             </button>`
+          : '';
 
         let bodyHtml = '';
         if (isOpen) {
-          const canAnalyze = Boolean(adminStatus.connected || p.supportsPublicApi);
-          const analyzeTip = canAnalyze ? 'Cerca/estrae proposte senza modificare nulla nel database' : adminDisabledReason();
+          const hasActiveModels = Array.isArray(p.models) && p.models.length > 0;
+          const canAnalyze = Boolean(hasActiveModels && (adminStatus.connected || p.supportsPublicApi));
+          const analyzeTip = !hasActiveModels
+            ? 'Nessun modello attivo da analizzare per questo provider'
+            : (canAnalyze ? 'Cerca/estrae proposte senza modificare nulla nel database' : adminDisabledReason());
           const provHay = [p.platform, shortProviderName(p.platform), p.providerLabel, p.providerFullLabel, p.endpointHost].filter(Boolean).join(' ').toLowerCase();
           const nameMatchesQuery = !q || provHay.includes(q);
           const displayedModels = (!nameMatchesQuery && q)
@@ -4558,7 +4772,8 @@
                 </button>
               </div>
               ${filterHintHtml}
-              <div class="overflow-x-auto rounded-2xl border bg-card">
+              ${hasActiveModels
+                ? `<div class="overflow-x-auto rounded-2xl border bg-card">
                 <table class="w-full text-left text-xs tabular-nums">
                   <thead class="bg-muted/30 border-b text-muted-foreground font-medium text-[11px]">
                     <tr>
@@ -4575,7 +4790,17 @@
                   </thead>
                   <tbody class="divide-y">${modelRows}</tbody>
                 </table>
-              </div>
+              </div>`
+                : `<div class="rounded-2xl border border-dashed bg-muted/20 dark:bg-background/30 px-4 py-6 text-center space-y-2">
+                <p class="text-xs text-muted-foreground">Nessun modello attivo per questo provider. Usa <span class="font-medium text-foreground">Modelli &amp; Discovery</span> per verificare l'endpoint live, riattivare modelli spenti o aggiungerne di personalizzati.</p>
+                ${p.hasActiveKey === true
+                  ? `<button type="button" ${canOpenDiscovery ? '' : 'disabled'} onclick="openProviderDiscoveryModal(${safePlatAttr})" title="${escapeHtml(discoveryBtnTip)}"
+                       class="inline-flex h-7 px-3 rounded-lg border bg-card hover:bg-muted text-[11px] font-medium items-center gap-1.5 text-foreground transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">
+                       <svg aria-hidden="true" class="size-3.5 shrink-0 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>
+                       <span>Modelli &amp; Discovery</span>
+                     </button>`
+                  : ''}
+              </div>`}
             </div>`;
         }
 
@@ -4590,8 +4815,9 @@
                 ${customBadge}${endpointSub}
               </button>
               <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-                ${keyBadge}${missBadge}${ovBadge}${apiBadge}${urlSavedBadge}${textSavedBadge}
+                ${keyBadge}${disabledCountBadge}${missBadge}${ovBadge}${apiBadge}${urlSavedBadge}${textSavedBadge}
                 <span class="rounded-4xl border px-2 py-0.5 text-[10px] font-mono text-muted-foreground">${formatLimitsNum(p.modelCount)} modell${p.modelCount === 1 ? 'o' : 'i'}</span>
+                ${discoveryBtn}
               </div>
             </div>
             ${bodyHtml}
@@ -5772,6 +5998,779 @@
     setInterval(() => {
       if (!document.hidden && activeTab === 'telemetry') tickCooldownCountdowns();
     }, 1000);
+
+    // ── Modal Stack & Provider Discovery / Custom Model Flows ──
+    const modalStack = [];
+    const discoveryLiveSnapshots = new Map();
+    let discoveryState = createEmptyDiscoveryState();
+    let addModelState = { supportsTools: true, supportsVision: false, submitting: false };
+
+    function createEmptyDiscoveryState() {
+      return {
+        providerKey: null,
+        rawPlatform: null,
+        providerLabel: '',
+        isCustom: false,
+        keyId: null,
+        keys: [],
+        checkedLive: false,
+        discoverySupported: null,
+        liveCount: 0,
+        liveError: null,
+        upstreamAuthError: false,
+        warnings: [],
+        counts: { total: 0, active: 0, disabled: 0, disabledSeenLive: 0, unregistered: 0, unregisteredChat: 0 },
+        items: [],
+        filter: 'all',
+        search: '',
+        chatOnly: true,
+        loading: false,
+        scanning: false,
+        syncing: false,
+      };
+    }
+
+    function resetDiscoveryAndAddModelState() {
+      discoveryLiveSnapshots.clear();
+      discoveryState = createEmptyDiscoveryState();
+      addModelState = { supportsTools: true, supportsVision: false, submitting: false };
+      const errEl = document.getElementById('add-model-error');
+      if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+      const searchEl = document.getElementById('discovery-search-input');
+      if (searchEl) searchEl.value = '';
+    }
+
+    function syncBodyScrollLock() {
+      document.body.classList.toggle('overflow-hidden', modalStack.length > 0);
+    }
+
+    function openModal(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.remove('hidden');
+      const idx = modalStack.indexOf(id);
+      if (idx !== -1) modalStack.splice(idx, 1);
+      modalStack.push(id);
+      syncBodyScrollLock();
+    }
+
+    function closeModal(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.add('hidden');
+      const idx = modalStack.indexOf(id);
+      if (idx !== -1) modalStack.splice(idx, 1);
+      syncBodyScrollLock();
+    }
+
+    function closeTopModal() {
+      if (modalStack.length === 0) return;
+      closeModal(modalStack[modalStack.length - 1]);
+    }
+
+    function closeAllModals() {
+      while (modalStack.length > 0) {
+        const id = modalStack.pop();
+        const el = document.getElementById(id);
+        if (el) el.classList.add('hidden');
+      }
+      syncBodyScrollLock();
+    }
+
+    function fmtDiscoveryCtx(ctx) {
+      const n = Number(ctx);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      if (n >= 1000000) {
+        const m = n / 1000000;
+        return `${Number.isInteger(m) ? m : m.toFixed(1).replace(/\.0$/, '')}M ctx`;
+      }
+      if (n >= 1000) {
+        return `${Math.round(n / 1000)}K ctx`;
+      }
+      return `${formatLimitsNum(n)} ctx`;
+    }
+
+    function suggestDisplayNameFromModelId(modelId) {
+      const raw = String(modelId || '').trim();
+      if (!raw) return '';
+      const tail = raw.includes('/') ? raw.split('/').pop() : raw;
+      return tail
+        .replace(/[-_]+/g, ' ')
+        .replace(/\b([a-z])/g, (_, ch) => ch.toUpperCase())
+        .replace(/\b(\d+)b\b/gi, (_, d) => `${d}B`)
+        .trim();
+    }
+
+    function saveLiveSnapshotFromResponse(providerKey, data) {
+      if (!providerKey || !data || !data.checkedLive) return;
+      const seenLiveIds = new Set();
+      const liveItemsById = new Map();
+      const items = Array.isArray(data.items) ? data.items : [];
+      for (const item of items) {
+        if (item.seenLive && item.modelId) {
+          seenLiveIds.add(item.modelId);
+          liveItemsById.set(item.modelId, item);
+        }
+      }
+      discoveryLiveSnapshots.set(providerKey, {
+        seenLiveIds,
+        liveItemsById,
+        checkedLive: true,
+        discoverySupported: data.discoverySupported,
+        liveCount: Number(data.liveCount || 0),
+        liveError: data.liveError || null,
+        upstreamAuthError: Boolean(data.upstreamAuthError),
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+      });
+    }
+
+    function mergeLiveSnapshotIntoDiscovery(providerKey, data) {
+      const snap = discoveryLiveSnapshots.get(providerKey);
+      const serverItems = Array.isArray(data?.items) ? data.items.map((x) => ({ ...x })) : [];
+      if (!snap || !snap.checkedLive || data?.checkedLive) {
+        return {
+          checkedLive: Boolean(data?.checkedLive),
+          discoverySupported: data?.discoverySupported,
+          liveCount: Number(data?.liveCount || 0),
+          liveError: data?.liveError || null,
+          upstreamAuthError: Boolean(data?.upstreamAuthError),
+          warnings: Array.isArray(data?.warnings) ? data.warnings : [],
+          items: serverItems,
+        };
+      }
+      const presentIds = new Set();
+      for (const item of serverItems) {
+        presentIds.add(item.modelId);
+        if (snap.seenLiveIds.has(item.modelId)) {
+          item.seenLive = true;
+        }
+      }
+      for (const [modelId, liveItem] of snap.liveItemsById.entries()) {
+        if (!presentIds.has(modelId)) {
+          serverItems.push({ ...liveItem, status: 'unregistered', seenLive: true });
+        }
+      }
+      return {
+        checkedLive: true,
+        discoverySupported: data?.discoverySupported != null ? data.discoverySupported : snap.discoverySupported,
+        liveCount: snap.liveCount,
+        liveError: snap.liveError,
+        upstreamAuthError: snap.upstreamAuthError,
+        warnings: snap.warnings.length > 0 ? snap.warnings : (Array.isArray(data?.warnings) ? data.warnings : []),
+        items: serverItems,
+      };
+    }
+
+    function recomputeDiscoveryCounts(items) {
+      let active = 0;
+      let disabled = 0;
+      let disabledSeenLive = 0;
+      let unregistered = 0;
+      let unregisteredChat = 0;
+      for (const item of items) {
+        if (item.status === 'active') active += 1;
+        else if (item.status === 'disabled') {
+          disabled += 1;
+          if (item.seenLive) disabledSeenLive += 1;
+        } else if (item.status === 'unregistered') {
+          unregistered += 1;
+          if (!item.kind || item.kind === 'chat') unregisteredChat += 1;
+        }
+      }
+      return { total: items.length, active, disabled, disabledSeenLive, unregistered, unregisteredChat };
+    }
+
+    function applyDiscoveryFilterButtonsUi() {
+      document.querySelectorAll('.discovery-filter-btn').forEach((btn) => {
+        const active = btn.dataset.discFilter === discoveryState.filter;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = 'discovery-filter-btn rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
+          (active ? 'bg-foreground text-background font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted');
+      });
+      const sw = document.getElementById('discovery-chat-only-switch');
+      const thumb = document.getElementById('discovery-chat-only-thumb');
+      if (sw) {
+        sw.setAttribute('aria-checked', discoveryState.chatOnly ? 'true' : 'false');
+        sw.className = 'relative inline-flex items-center h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 ' +
+          (discoveryState.chatOnly ? 'bg-foreground border-foreground' : 'bg-muted border-border');
+      }
+      if (thumb) {
+        thumb.className = 'pointer-events-none inline-block size-3.5 rounded-full bg-background shadow-xs transition-transform ' +
+          (discoveryState.chatOnly ? 'translate-x-[18px]' : 'translate-x-[2px]');
+      }
+    }
+
+    function setDiscoveryFilter(filter) {
+      if (!['all', 'active', 'disabled', 'unregistered'].includes(filter)) filter = 'all';
+      discoveryState.filter = filter;
+      applyDiscoveryFilterButtonsUi();
+      renderDiscoveryModal();
+    }
+
+    function onDiscoverySearchInput(val) {
+      discoveryState.search = String(val || '').trim().toLowerCase();
+      renderDiscoveryModal();
+    }
+
+    function toggleDiscoveryChatOnly() {
+      discoveryState.chatOnly = !discoveryState.chatOnly;
+      applyDiscoveryFilterButtonsUi();
+      renderDiscoveryModal();
+    }
+
+    function getProviderObjFromLimits(providerKey) {
+      const list = Array.isArray(lastLimitsPayload?.providers) ? lastLimitsPayload.providers : [];
+      return list.find((p) => p.platform === providerKey) || null;
+    }
+
+    async function openProviderDiscoveryModal(providerKey) {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      const prov = getProviderObjFromLimits(providerKey);
+      const isCustom = Boolean(prov?.isCustom);
+      const firstActiveKey = Array.isArray(prov?.keys)
+        ? prov.keys.find((k) => k.enabled !== false && k.isActive !== false)
+        : null;
+
+      discoveryState = {
+        ...createEmptyDiscoveryState(),
+        providerKey,
+        rawPlatform: prov?.rawPlatform || (isCustom ? 'custom' : providerKey),
+        providerLabel: prov?.providerLabel || shortProviderName(providerKey),
+        isCustom,
+        keyId: firstActiveKey ? firstActiveKey.id : null,
+        keys: Array.isArray(prov?.keys) ? prov.keys : [],
+        loading: true,
+      };
+      const searchEl = document.getElementById('discovery-search-input');
+      if (searchEl) searchEl.value = '';
+      applyDiscoveryFilterButtonsUi();
+      renderDiscoveryModal();
+      openModal('provider-discovery-modal');
+      await runDiscoveryScan(false);
+    }
+
+    async function runDiscoveryScan(runLive = false) {
+      if (!discoveryState.providerKey) return;
+      if (!adminStatus.connected) {
+        showConsoleToast(adminDisabledReason(), 'warn');
+        return;
+      }
+      if (runLive) discoveryState.scanning = true;
+      else discoveryState.loading = true;
+      renderDiscoveryModal();
+
+      const targetProviderKey = discoveryState.providerKey;
+      try {
+        const body = { providerKey: targetProviderKey, runLive: Boolean(runLive) };
+        if (discoveryState.keyId != null) body.keyId = discoveryState.keyId;
+        const res = await fetch('/api/admin/providers/discover-models', {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (discoveryState.providerKey !== targetProviderKey) return;
+        if (data.adminSessionExpired) {
+          adminStatus.connected = false;
+          showConsoleToast(data.error || 'Sessione REST Admin scaduta', 'error');
+          renderDiscoveryModal();
+          return;
+        }
+        if (!res.ok) {
+          discoveryState.liveError = data.error || `Discovery fallita (HTTP ${res.status})`;
+          discoveryState.upstreamAuthError = Boolean(data.upstreamAuthError);
+          showConsoleToast(discoveryState.liveError, data.upstreamAuthError ? 'warn' : 'error');
+          return;
+        }
+        if (data.checkedLive) {
+          saveLiveSnapshotFromResponse(targetProviderKey, data);
+        }
+        const merged = mergeLiveSnapshotIntoDiscovery(targetProviderKey, data);
+        discoveryState.rawPlatform = data.rawPlatform || discoveryState.rawPlatform;
+        discoveryState.providerLabel = data.providerLabel || discoveryState.providerLabel;
+        discoveryState.isCustom = Boolean(data.isCustom);
+        discoveryState.keyId = data.keyId != null ? data.keyId : discoveryState.keyId;
+        discoveryState.keys = Array.isArray(data.keys) ? data.keys : discoveryState.keys;
+        discoveryState.checkedLive = merged.checkedLive;
+        discoveryState.discoverySupported = merged.discoverySupported;
+        discoveryState.liveCount = merged.liveCount;
+        discoveryState.liveError = merged.liveError;
+        discoveryState.upstreamAuthError = merged.upstreamAuthError;
+        discoveryState.warnings = merged.warnings;
+        discoveryState.items = merged.items;
+        discoveryState.counts = recomputeDiscoveryCounts(merged.items);
+        if (runLive) {
+          if (merged.liveError) showConsoleToast(merged.liveError, merged.upstreamAuthError ? 'warn' : 'error');
+          else showConsoleToast(`Scansione completata: ${formatLimitsNum(merged.liveCount)} modelli live rilevati`, 'ok');
+        }
+      } catch (err) {
+        if (discoveryState.providerKey !== targetProviderKey) return;
+        discoveryState.liveError = 'Errore di rete: ' + err.message;
+        showConsoleToast(discoveryState.liveError, 'error');
+      } finally {
+        if (discoveryState.providerKey === targetProviderKey) {
+          discoveryState.loading = false;
+          discoveryState.scanning = false;
+          renderDiscoveryModal();
+        }
+      }
+    }
+
+    async function runCatalogSyncFromModal(btn) {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      discoveryState.syncing = true;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/admin/catalog/sync', {
+          method: 'POST',
+          headers: authHeaders(),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data.adminSessionExpired) {
+          adminStatus.connected = false;
+          showConsoleToast(data.error || 'Sessione REST Admin scaduta', 'error');
+          return;
+        }
+        if (!res.ok) {
+          showConsoleToast(data.error || `Sincronizzazione catalogo fallita (HTTP ${res.status})`, 'error');
+          return;
+        }
+        const msg = data.message || data.summary || 'Catalogo sincronizzato con successo';
+        showConsoleToast(msg, 'ok');
+        await Promise.all([
+          runDiscoveryScan(false),
+          fetchLimits(),
+          fetchData(true),
+        ]);
+      } catch (err) {
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        discoveryState.syncing = false;
+        if (btn) btn.disabled = !adminStatus.connected;
+      }
+    }
+
+    async function discoverySetModelEnabled(modelDbId, enabled, btn) {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      const prevText = btn ? btn.innerText : '';
+      if (btn) { btn.disabled = true; btn.innerText = '…'; }
+      try {
+        const payload = enabled ? { enabled: true, fallbackEnabled: true } : { enabled: false };
+        const res = await fetch(`/api/admin/models/${modelDbId}`, {
+          method: 'PATCH',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data.adminSessionExpired) {
+          adminStatus.connected = false;
+          showConsoleToast(data.error || 'Sessione REST Admin scaduta', 'error');
+          return;
+        }
+        if (!res.ok) {
+          showConsoleToast(data.error || 'Impossibile aggiornare il modello', 'error');
+          return;
+        }
+        showConsoleToast(enabled ? `Modello #${modelDbId} riattivato` : `Modello #${modelDbId} disattivato`, 'ok');
+        // Update local state immediately so user sees instant feedback
+        for (const item of discoveryState.items) {
+          if (Number(item.modelDbId) === Number(modelDbId)) {
+            item.status = enabled ? 'active' : 'disabled';
+          }
+        }
+        discoveryState.counts = recomputeDiscoveryCounts(discoveryState.items);
+        renderDiscoveryModal();
+        await Promise.all([
+          runDiscoveryScan(false),
+          fetchLimits(),
+          fetchData(true),
+        ]);
+      } catch (err) {
+        showConsoleToast('Errore di rete: ' + err.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = !adminStatus.connected; btn.innerText = prevText; }
+      }
+    }
+
+    function renderDiscoveryModal() {
+      const prov = getProviderObjFromLimits(discoveryState.providerKey);
+      const colorEl = document.getElementById('discovery-modal-color');
+      if (colorEl) colorEl.style.backgroundColor = platformColor(discoveryState.providerKey || discoveryState.rawPlatform);
+
+      const titleEl = document.getElementById('discovery-modal-title');
+      if (titleEl) titleEl.innerText = `Modelli & Discovery · ${discoveryState.providerLabel || discoveryState.providerKey || 'Provider'}`;
+
+      const subEl = document.getElementById('discovery-modal-subtitle');
+      if (subEl) {
+        subEl.innerText = (discoveryState.isCustom && prov?.endpointHost)
+          ? prov.endpointHost
+          : (discoveryState.rawPlatform || discoveryState.providerKey || '');
+      }
+
+      const scanBtn = document.getElementById('discovery-scan-btn');
+      const scanIcon = document.getElementById('discovery-scan-icon');
+      const scanLabel = document.getElementById('discovery-scan-label');
+      if (scanBtn) scanBtn.disabled = discoveryState.scanning || !adminStatus.connected;
+      if (scanIcon) scanIcon.classList.toggle('animate-spin', discoveryState.scanning);
+      if (scanLabel) scanLabel.innerText = discoveryState.scanning ? 'Scansione in corso…' : 'Scansiona endpoint live';
+
+      const syncBtn = document.getElementById('discovery-catalog-sync-btn');
+      if (syncBtn) {
+        syncBtn.classList.toggle('hidden', discoveryState.isCustom);
+        syncBtn.classList.toggle('inline-flex', !discoveryState.isCustom);
+        syncBtn.disabled = discoveryState.syncing || !adminStatus.connected;
+      }
+
+      const addBtn = document.getElementById('discovery-add-btn');
+      if (addBtn) addBtn.disabled = !adminStatus.connected;
+
+      // Banner
+      const bannerEl = document.getElementById('discovery-banner');
+      if (bannerEl) {
+        const parts = [];
+        if (discoveryState.liveError) {
+          parts.push(`<div class="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">${escapeHtml(discoveryState.liveError)}</div>`);
+        }
+        if (Array.isArray(discoveryState.warnings) && discoveryState.warnings.length > 0) {
+          parts.push(`<div class="rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs text-amber-800 dark:text-amber-300 space-y-1">${discoveryState.warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join('')}</div>`);
+        }
+        if (discoveryState.discoverySupported === false) {
+          parts.push(`<div class="rounded-xl border bg-muted/40 dark:bg-background/50 px-3 py-2 text-xs text-muted-foreground">Questo provider non espone un endpoint live compatibile per il rilevamento automatico dei modelli. Puoi comunque gestire i modelli in catalogo o aggiungerne uno personalizzato.</div>`);
+        }
+        const c = discoveryState.counts || {};
+        parts.push(`
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+            <span class="rounded-4xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-2.5 py-0.5">${formatLimitsNum(c.active || 0)} attivi</span>
+            <span class="rounded-4xl bg-amber-500/15 text-amber-800 dark:text-amber-300 px-2.5 py-0.5">${formatLimitsNum(c.disabled || 0)} spenti</span>
+            ${c.disabledSeenLive > 0 ? `<span class="rounded-4xl border border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300 px-2.5 py-0.5 font-semibold">${formatLimitsNum(c.disabledSeenLive)} spenti presenti live!</span>` : ''}
+            <span class="rounded-4xl border bg-muted/40 text-foreground px-2.5 py-0.5">${formatLimitsNum(c.unregistered || 0)} nuovi live</span>
+          </div>
+        `);
+        bannerEl.innerHTML = parts.join('');
+      }
+
+      // List
+      const listEl = document.getElementById('discovery-list');
+      if (!listEl) return;
+
+      if (discoveryState.loading && discoveryState.items.length === 0) {
+        listEl.innerHTML = '<div class="p-8 text-center text-xs text-muted-foreground">Caricamento modelli…</div>';
+        return;
+      }
+
+      const q = discoveryState.search;
+      const filtered = discoveryState.items.filter((item) => {
+        if (discoveryState.chatOnly && item.kind && item.kind !== 'chat') return false;
+        if (discoveryState.filter === 'active' && item.status !== 'active') return false;
+        if (discoveryState.filter === 'disabled' && item.status !== 'disabled') return false;
+        if (discoveryState.filter === 'unregistered' && item.status !== 'unregistered') return false;
+        if (q) {
+          const hay = `${item.displayName || ''} ${item.modelId || ''} ${item.reason || ''} ${item.ownedBy || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div class="p-8 text-center text-xs text-muted-foreground">Nessun modello corrisponde ai filtri selezionati.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((item) => {
+        const displayName = item.displayName || suggestDisplayNameFromModelId(item.modelId) || item.modelId;
+        const badges = [];
+        if (item.sizeLabel) {
+          badges.push(`<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">${escapeHtml(item.sizeLabel)}</span>`);
+        }
+        const ctxLabel = fmtDiscoveryCtx(item.contextWindow);
+        if (ctxLabel) {
+          badges.push(`<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">${escapeHtml(ctxLabel)}</span>`);
+        }
+        if (item.seenLive) {
+          badges.push('<span class="rounded-4xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono">live ✓</span>');
+        }
+        if (item.isFree) {
+          badges.push('<span class="rounded-4xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono">free</span>');
+        }
+        if (item.supportsVision) {
+          badges.push('<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">vision</span>');
+        }
+        if (item.source === 'user') {
+          badges.push('<span class="rounded-4xl border bg-muted/60 px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">utente</span>');
+        }
+        if (item.status === 'disabled') {
+          let label = 'Spento in catalogo';
+          if (item.isRetired || item.disabledCategory === 'retiredUpstream') label = 'Ritirato';
+          else if (item.disabledCategory === 'userDeleted') label = 'Eliminato';
+          badges.push(`<span class="rounded-4xl bg-amber-500/15 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[10px] font-mono">${escapeHtml(label)}</span>`);
+        } else if (item.status === 'unregistered') {
+          badges.push('<span class="rounded-4xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono">Nuovo live</span>');
+        }
+        if (item.kind && item.kind !== 'chat') {
+          badges.push(`<span class="rounded-4xl border px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">${escapeHtml(item.kind)}</span>`);
+        }
+
+        const safeItemPayload = escapeHtml(JSON.stringify({
+          platform: discoveryState.rawPlatform || item.platform,
+          keyId: discoveryState.isCustom ? discoveryState.keyId : null,
+          modelId: item.modelId,
+          displayName: item.displayName || suggestDisplayNameFromModelId(item.modelId),
+          contextWindow: item.contextWindow || '',
+          supportsVision: Boolean(item.supportsVision),
+        }));
+
+        let actionHtml = '';
+        if (item.status === 'disabled' && item.presentInModelsTable && item.modelDbId != null) {
+          actionHtml = `<button type="button" ${adminStatus.connected ? '' : 'disabled'} onclick="discoverySetModelEnabled(${Number(item.modelDbId)}, true, this)"
+            class="inline-flex h-7 shrink-0 items-center rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 px-2.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Riattiva</button>`;
+        } else if (item.status === 'active' && item.modelDbId != null) {
+          actionHtml = `<button type="button" ${adminStatus.connected ? '' : 'disabled'} onclick="discoverySetModelEnabled(${Number(item.modelDbId)}, false, this)"
+            class="inline-flex h-7 shrink-0 items-center rounded-lg border bg-card hover:bg-muted text-muted-foreground hover:text-foreground px-2.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Spegni</button>`;
+        } else if (item.status === 'unregistered' || (item.status === 'disabled' && !item.presentInModelsTable)) {
+          actionHtml = `<button type="button" ${adminStatus.connected ? '' : 'disabled'} onclick='openAddCustomModelModal(${safeItemPayload})'
+            class="inline-flex h-7 shrink-0 items-center rounded-lg border bg-card hover:bg-muted text-foreground px-2.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">+ Aggiungi</button>`;
+        }
+
+        const reasonLine = item.reason
+          ? `<div class="text-[10px] text-muted-foreground mt-0.5 truncate" title="${escapeHtml(item.reason)}">${escapeHtml(item.reason)}</div>`
+          : '';
+
+        return `
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-muted/30 transition-colors">
+            <div class="min-w-0 flex-1">
+              <div class="text-xs font-medium text-foreground truncate">${escapeHtml(displayName)}</div>
+              <div class="text-[11px] font-mono text-muted-foreground truncate">${escapeHtml(item.modelId)}</div>
+              ${reasonLine}
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 sm:justify-end shrink-0">
+              ${badges.join('')}
+              ${actionHtml}
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function openAddModelFromDiscovery() {
+      openAddCustomModelModal({
+        platform: discoveryState.rawPlatform || (discoveryState.isCustom ? 'custom' : discoveryState.providerKey),
+        keyId: discoveryState.isCustom ? discoveryState.keyId : null,
+      });
+    }
+
+    function applyAddModelSwitchUi(kind) {
+      const isTools = kind === 'tools';
+      const checked = isTools ? addModelState.supportsTools : addModelState.supportsVision;
+      const sw = document.getElementById(isTools ? 'add-model-tools-switch' : 'add-model-vision-switch');
+      const thumb = document.getElementById(isTools ? 'add-model-tools-thumb' : 'add-model-vision-thumb');
+      if (sw) {
+        sw.setAttribute('aria-checked', checked ? 'true' : 'false');
+        sw.className = 'relative inline-flex items-center h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 ' +
+          (checked ? 'bg-foreground border-foreground' : 'bg-muted border-border');
+      }
+      if (thumb) {
+        thumb.className = 'pointer-events-none inline-block size-3.5 rounded-full bg-background shadow-xs transition-transform ' +
+          (checked ? 'translate-x-[18px]' : 'translate-x-[2px]');
+      }
+    }
+
+    function toggleAddModelSwitch(kind) {
+      if (kind === 'tools') addModelState.supportsTools = !addModelState.supportsTools;
+      else addModelState.supportsVision = !addModelState.supportsVision;
+      applyAddModelSwitchUi(kind);
+    }
+
+    function collectUniqueRawPlatforms() {
+      const map = new Map();
+      const providers = Array.isArray(lastLimitsPayload?.providers) ? lastLimitsPayload.providers : [];
+      for (const p of providers) {
+        const raw = p.rawPlatform || (p.isCustom ? 'custom' : p.platform);
+        if (!raw || map.has(raw)) continue;
+        map.set(raw, raw === 'custom' ? 'Custom (OpenAI-compatibile)' : (p.providerLabel || shortProviderName(raw)));
+      }
+      return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
+    }
+
+    function collectActiveCustomKeys() {
+      const out = [];
+      const seen = new Set();
+      const providers = Array.isArray(lastLimitsPayload?.providers) ? lastLimitsPayload.providers : [];
+      for (const p of providers) {
+        if (!p.isCustom && p.rawPlatform !== 'custom') continue;
+        const keys = Array.isArray(p.keys) ? p.keys : [];
+        for (const k of keys) {
+          if (k.enabled === false || k.isActive === false) continue;
+          if (seen.has(k.id)) continue;
+          seen.add(k.id);
+          out.push({
+            id: k.id,
+            label: k.label || p.providerLabel || `Chiave #${k.id}`,
+            baseUrl: k.baseUrl || p.endpointHost || '',
+          });
+        }
+      }
+      return out;
+    }
+
+    function onAddModelPlatformChange(preferredKeyId = null) {
+      const platSel = document.getElementById('add-model-platform');
+      const keyWrap = document.getElementById('add-model-key-wrap');
+      const keySel = document.getElementById('add-model-key-id');
+      if (!platSel || !keyWrap || !keySel) return;
+      const isCustom = platSel.value === 'custom';
+      keyWrap.classList.toggle('hidden', !isCustom);
+      if (isCustom) {
+        const keys = collectActiveCustomKeys();
+        if (keys.length === 0) {
+          keySel.innerHTML = '<option value="">Nessun endpoint custom attivo</option>';
+        } else {
+          keySel.innerHTML = keys.map((k) => {
+            const txt = k.baseUrl ? `${k.label} (${k.baseUrl})` : k.label;
+            return `<option value="${escapeHtml(String(k.id))}">${escapeHtml(txt)}</option>`;
+          }).join('');
+          if (preferredKeyId != null && keys.some((k) => String(k.id) === String(preferredKeyId))) {
+            keySel.value = String(preferredKeyId);
+          }
+        }
+      }
+    }
+
+    function showAddModelError(msg) {
+      const errEl = document.getElementById('add-model-error');
+      if (!errEl) return;
+      if (!msg) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+      } else {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    function openAddCustomModelModal(prefill = {}) {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      const platSel = document.getElementById('add-model-platform');
+      if (platSel) {
+        const platforms = collectUniqueRawPlatforms();
+        if (prefill.platform && !platforms.some((p) => p.value === prefill.platform)) {
+          platforms.unshift({ value: prefill.platform, label: shortProviderName(prefill.platform) });
+        }
+        platSel.innerHTML = platforms.map((p) => `<option value="${escapeHtml(p.value)}">${escapeHtml(p.label)}</option>`).join('');
+        if (prefill.platform) platSel.value = prefill.platform;
+      }
+      onAddModelPlatformChange(prefill.keyId != null ? prefill.keyId : null);
+
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v == null ? '' : String(v); };
+      setVal('add-model-id', prefill.modelId || '');
+      setVal('add-model-display-name', prefill.displayName || '');
+      setVal('add-model-context', prefill.contextWindow || '');
+      setVal('add-model-budget', '');
+      setVal('add-model-rpm', '');
+      setVal('add-model-rpd', '');
+      setVal('add-model-tpm', '');
+      setVal('add-model-tpd', '');
+
+      addModelState.supportsTools = prefill.supportsTools !== false;
+      addModelState.supportsVision = prefill.supportsVision === true;
+      applyAddModelSwitchUi('tools');
+      applyAddModelSwitchUi('vision');
+      showAddModelError('');
+      openModal('add-custom-model-modal');
+    }
+
+    function parseOptionalPositiveInt(id, label) {
+      const el = document.getElementById(id);
+      const raw = String(el ? el.value : '').trim();
+      if (!raw) return { ok: true, value: undefined };
+      const num = Number(raw);
+      if (!Number.isInteger(num) || num <= 0) {
+        return { ok: false, error: `${label} deve essere un numero intero positivo.` };
+      }
+      return { ok: true, value: num };
+    }
+
+    async function submitAddCustomModel(e) {
+      if (e) e.preventDefault();
+      if (!adminStatus.connected) {
+        showAddModelError(adminDisabledReason());
+        return;
+      }
+      showAddModelError('');
+      const platform = String(document.getElementById('add-model-platform')?.value || '').trim();
+      const modelId = String(document.getElementById('add-model-id')?.value || '').trim();
+      const displayName = String(document.getElementById('add-model-display-name')?.value || '').trim();
+      const monthlyTokenBudget = String(document.getElementById('add-model-budget')?.value || '').trim();
+
+      if (!platform) return showAddModelError('Seleziona un provider.');
+      if (!modelId) return showAddModelError('ID modello obbligatorio.');
+
+      const payload = {
+        platform,
+        modelId,
+        supportsTools: addModelState.supportsTools,
+        supportsVision: addModelState.supportsVision,
+      };
+      if (platform === 'custom') {
+        const keyRaw = String(document.getElementById('add-model-key-id')?.value || '').trim();
+        const keyId = Number(keyRaw);
+        if (!keyRaw || !Number.isInteger(keyId) || keyId <= 0) {
+          return showAddModelError('Seleziona un endpoint personalizzato valido.');
+        }
+        payload.keyId = keyId;
+      }
+      if (displayName) payload.displayName = displayName;
+      if (monthlyTokenBudget) payload.monthlyTokenBudget = monthlyTokenBudget;
+
+      const checks = [
+        ['add-model-context', 'contextWindow', 'Finestra di contesto'],
+        ['add-model-rpm', 'rpmLimit', 'RPM'],
+        ['add-model-rpd', 'rpdLimit', 'RPD'],
+        ['add-model-tpm', 'tpmLimit', 'TPM'],
+        ['add-model-tpd', 'tpdLimit', 'TPD'],
+      ];
+      for (const [elId, field, label] of checks) {
+        const parsed = parseOptionalPositiveInt(elId, label);
+        if (!parsed.ok) return showAddModelError(parsed.error);
+        if (parsed.value !== undefined) payload[field] = parsed.value;
+      }
+
+      const submitBtn = document.getElementById('add-model-submit-btn');
+      addModelState.submitting = true;
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.innerText = 'Creazione…'; }
+      try {
+        const res = await fetch('/api/admin/models', {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data.adminSessionExpired) {
+          adminStatus.connected = false;
+          showAddModelError(data.error || 'Sessione REST Admin scaduta');
+          return;
+        }
+        if (res.status === 401 && data.upstreamAuthError) {
+          const msg = data.error || 'Errore di autenticazione upstream (HTTP 401)';
+          showAddModelError(msg);
+          showConsoleToast(msg, 'warn');
+          return;
+        }
+        if (!res.ok) {
+          showAddModelError(data.error || `Impossibile creare il modello (HTTP ${res.status})`);
+          return;
+        }
+        showConsoleToast(`Modello "${modelId}" creato con successo`, 'ok');
+        closeModal('add-custom-model-modal');
+        const refreshTasks = [fetchLimits(), fetchData(true)];
+        if (modalStack.includes('provider-discovery-modal') && discoveryState.providerKey) {
+          refreshTasks.push(runDiscoveryScan(false));
+        }
+        await Promise.all(refreshTasks);
+      } catch (err) {
+        showAddModelError('Errore di rete: ' + err.message);
+      } finally {
+        addModelState.submitting = false;
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = 'Crea modello'; }
+      }
+    }
 
     // Boot
     checkAuth();
