@@ -1410,6 +1410,80 @@
     </form>
   </div>
 
+  <!-- Popup 3: Edit Monthly Token Budget Modal -->
+  <div id="edit-monthly-budget-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-[2px] p-4" role="dialog" aria-modal="true" aria-labelledby="edit-budget-modal-title" onclick="if (event.target === event.currentTarget) closeModal('edit-monthly-budget-modal')">
+    <form id="edit-monthly-budget-form" onsubmit="submitEditMonthlyBudget(event)" class="w-full max-w-md max-h-[90vh] flex flex-col rounded-2xl border bg-card text-foreground shadow-2xl overflow-hidden" novalidate>
+      <!-- Header -->
+      <div class="flex items-center justify-between gap-3 px-5 py-4 border-b">
+        <h2 id="edit-budget-modal-title" class="text-base font-semibold text-foreground">Modifica Budget Mensile</h2>
+        <button type="button" onclick="closeModal('edit-monthly-budget-modal')" aria-label="Chiudi finestra"
+          class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <svg aria-hidden="true" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- Body -->
+      <div class="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+        <div id="edit-budget-model-meta" class="rounded-xl border bg-muted/25 dark:bg-background/40 px-3 py-2.5 space-y-1"></div>
+
+        <div id="edit-budget-compare" class="text-xs text-muted-foreground space-y-0.5"></div>
+
+        <div class="space-y-1.5">
+          <label for="edit-budget-input" class="text-xs font-medium text-foreground">Nuovo budget mensile di token</label>
+          <input type="text" id="edit-budget-input" maxlength="80" placeholder="es. ~30M, 500K/day oppure lascia vuoto"
+            oninput="updateMonthlyBudgetPreview()"
+            class="h-9 w-full rounded-lg border bg-background px-2.5 text-xs font-mono text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring" />
+          <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <button type="button" onclick="applyMonthlyBudgetPreset('')"
+              class="inline-flex h-6 items-center rounded-md border bg-card px-2 text-[10px] font-medium text-foreground hover:bg-muted transition-colors cursor-pointer">
+              Nessun limite (svuota)
+            </button>
+            <button type="button" onclick="applyMonthlyBudgetPreset('~30M')"
+              class="inline-flex h-6 items-center rounded-md border bg-card px-2 text-[10px] font-mono text-foreground hover:bg-muted transition-colors cursor-pointer">
+              ~30M
+            </button>
+            <button type="button" onclick="applyMonthlyBudgetPreset('~100M')"
+              class="inline-flex h-6 items-center rounded-md border bg-card px-2 text-[10px] font-mono text-foreground hover:bg-muted transition-colors cursor-pointer">
+              ~100M
+            </button>
+            <button type="button" onclick="applyMonthlyBudgetPreset('500K/day')"
+              class="inline-flex h-6 items-center rounded-md border bg-card px-2 text-[10px] font-mono text-foreground hover:bg-muted transition-colors cursor-pointer">
+              500K/day
+            </button>
+          </div>
+        </div>
+
+        <div id="edit-budget-preview" class="rounded-xl border bg-muted/20 dark:bg-background/30 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground"></div>
+
+        <div id="edit-budget-navy-warn" class="hidden rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">
+          Attenzione: per i modelli <strong>navy</strong> FreeLLMAPI legge il moltiplicatore <span class="font-mono">Nx</span> da questo campo per pesare il consumo giornaliero. Evita di rimuoverlo se il valore originale lo contiene.
+        </div>
+
+        <div id="edit-budget-error" class="hidden rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert"></div>
+      </div>
+
+      <!-- Footer -->
+      <div class="flex items-center justify-between gap-2 px-5 py-3 border-t bg-muted/20 dark:bg-background/30">
+        <div>
+          <button type="button" id="edit-budget-reset-btn" onclick="resetMonthlyBudgetOnly(this)"
+            class="hidden inline-flex h-8 items-center rounded-lg border bg-card px-3 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            Ripristina catalogo
+          </button>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="closeModal('edit-monthly-budget-modal')"
+            class="inline-flex h-8 items-center rounded-lg border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            Annulla
+          </button>
+          <button type="submit" id="edit-budget-submit-btn"
+            class="inline-flex h-8 items-center rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            Salva
+          </button>
+        </div>
+      </div>
+    </form>
+  </div>
+
   <script>
     // ── Exact FreeLLMAPI Platform Palette & Names (from routing.ts & keys/shared.tsx) ──
     const PLATFORM_COLORS = {
@@ -4671,6 +4745,11 @@
               : (p.keyStatus === 'active' && m.inChain === false)
                 ? '<span class="rounded-4xl border px-1.5 py-0.5 text-[9px] font-mono text-muted-foreground shrink-0">fuori catena</span>'
                 : '';
+            const budgetOverridden = ovSet.has('monthlyTokenBudget');
+            const budgetLabel = m.monthlyTokenBudget ? escapeHtml(m.monthlyTokenBudget) : 'Nessuno';
+            const budgetBtnTip = adminStatus.connected
+              ? (budgetOverridden ? 'Modifica o ripristina budget mensile (override locale attivo)' : 'Modifica budget mensile')
+              : adminDisabledReason();
             return `
               <tr class="hover:bg-muted/30 transition-colors">
                 <td class="py-2 pl-3 pr-2 cursor-help" title="${escapeHtml(tip)}">
@@ -4684,6 +4763,13 @@
                 <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.rpdLimit, ovSet.has('rpdLimit'))}</td>
                 <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.tpmLimit, ovSet.has('tpmLimit'))}</td>
                 <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.tpdLimit, ovSet.has('tpdLimit'))}</td>
+                <td class="py-2 px-1.5 text-right whitespace-nowrap">
+                  <button type="button" ${adminStatus.connected ? '' : 'disabled'} onclick="openEditMonthlyBudgetModal(${Number(m.modelDbId)}, ${safePlatAttr})" title="${escapeHtml(budgetBtnTip)}"
+                    class="group inline-flex items-center justify-end gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-mono hover:bg-muted transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${m.monthlyTokenBudget ? 'text-foreground' : 'text-muted-foreground'}">
+                    <span class="truncate max-w-[110px]">${budgetLabel}</span>${budgetOverridden ? '<span class="inline-block size-1.5 rounded-full bg-emerald-500 shrink-0" title="Override locale"></span>' : ''}
+                    <svg aria-hidden="true" class="size-3 shrink-0 text-muted-foreground opacity-60 group-hover:opacity-100 transition-opacity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                  </button>
+                </td>
                 <td class="py-2 px-1.5 text-right">${formatLimitsCell(m.contextWindow, ovSet.has('contextWindow'))}</td>
                 <td class="py-2 px-1.5 text-center">${formatLimitsCell(m.supportsTools, ovSet.has('supportsTools'), true)}</td>
                 <td class="py-2 px-1.5 text-center">${formatLimitsCell(m.supportsVision, ovSet.has('supportsVision'), true)}</td>
@@ -4782,6 +4868,7 @@
                       <th class="py-2 px-1.5 text-right">RPD</th>
                       <th class="py-2 px-1.5 text-right">TPM</th>
                       <th class="py-2 px-1.5 text-right">TPD</th>
+                      <th class="py-2 px-1.5 text-right whitespace-nowrap">Budget Mensile</th>
                       <th class="py-2 px-1.5 text-right">Contesto</th>
                       <th class="py-2 px-1.5 text-center">Tools</th>
                       <th class="py-2 px-1.5 text-center">Vision</th>
@@ -5234,15 +5321,285 @@
       await fetchData(true);
     }
 
-    async function resetModelOverrides(modelDbId, platform, btn) {
+    let editBudgetState = null;
+
+    function parseMonthlyBudgetClient(s) {
+      if (!s) return { tokens: 0, perDay: false };
+      const label = String(s).toLowerCase();
+      const head = label.replace(/\([^)]*\)/g, '').trim();
+      const m = head.match(/~?([\d.]+)(?:-([\d.]+))?([mk])(?![a-z])/);
+      if (!m) return { tokens: 0, perDay: false };
+      const high = parseFloat(m[2] ?? m[1]);
+      if (Number.isNaN(high)) return { tokens: 0, perDay: false };
+      const tail = head.slice((m.index ?? 0) + m[0].length);
+      if (/^\s*(?:rpd|rpm|rph|rps|req|requests?|calls?|messages?|prompts?|neurons?)\b/.test(tail)) {
+        return { tokens: 0, perDay: false };
+      }
+      const tokens = high * (m[3] === 'm' ? 1_000_000 : 1_000);
+      const period = tail.split(/[,·;]/)[0];
+      const perDay = /\b(?:per\s*)?days?\b|\bdaily\b|\b24\s*h(?:rs?|ours?)?\b/.test(period);
+      return { tokens, perDay };
+    }
+
+    function normalizeDigitsBudgetClient(raw) {
+      const trimmed = String(raw ?? '').trim();
+      if (!/^\d[\d,_ ]*$/.test(trimmed)) return null;
+      const n = Number(trimmed.replace(/[,_ ]/g, ''));
+      if (!Number.isFinite(n) || n <= 0) return { invalid: true };
+      const short = (x) => String(parseFloat(x.toFixed(3)));
+      return { value: n >= 1_000_000 ? `${short(n / 1_000_000)}M` : `${short(n / 1_000)}K` };
+    }
+
+    function fmtCompactTokensClient(n) {
+      const num = Number(n);
+      if (!Number.isFinite(num) || num <= 0) return '0';
+      if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(num % 1_000_000 === 0 ? 0 : 1).replace('.', ',')}M`;
+      if (num >= 1_000) return `${(num / 1_000).toFixed(num % 1_000 === 0 ? 0 : 1).replace('.', ',')}K`;
+      return String(Math.round(num));
+    }
+
+    function showEditBudgetError(msg) {
+      const el = document.getElementById('edit-budget-error');
+      if (!el) return;
+      if (!msg) { el.classList.add('hidden'); el.textContent = ''; return; }
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+
+    function openEditMonthlyBudgetModal(modelDbId, providerKeyOrPlatform) {
       if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
-      const prov = lastLimitsPayload?.providers?.find((p) => p.platform === platform);
+      const prov = lastLimitsPayload?.providers?.find(
+        (p) => p.providerKey === providerKeyOrPlatform || p.platform === providerKeyOrPlatform,
+      );
+      const model = prov?.models?.find((m) => m.modelDbId === modelDbId);
+      if (!prov || !model) return showConsoleToast('Modello non trovato', 'error');
+
+      const ovSet = new Set(model.overrideFields || []);
+      const hasCatalogDefault = Boolean(
+        model.isCatalogManaged
+        && model.catalogDefaults
+        && Object.prototype.hasOwnProperty.call(model.catalogDefaults, 'monthlyTokenBudget'),
+      );
+      const catalogDefault = hasCatalogDefault ? String(model.catalogDefaults.monthlyTokenBudget ?? '') : '';
+
+      editBudgetState = {
+        modelDbId: model.modelDbId,
+        providerKey: prov.providerKey || prov.platform,
+        platform: model.platform || prov.platform,
+        providerLabel: prov.providerLabel || shortProviderName(prov.platform),
+        modelId: model.modelId,
+        displayName: model.displayName,
+        currentBudget: String(model.monthlyTokenBudget ?? ''),
+        catalogDefault,
+        hasCatalogDefault,
+        isCatalogManaged: Boolean(model.isCatalogManaged),
+        isOverridden: ovSet.has('monthlyTokenBudget'),
+        activeKeys: Math.max(1, Number(prov.activeKeys || 0)),
+      };
+
+      const metaEl = document.getElementById('edit-budget-model-meta');
+      if (metaEl) {
+        const badgeCls = editBudgetState.isCatalogManaged
+          ? 'border bg-card text-muted-foreground'
+          : 'bg-muted text-foreground';
+        const badgeText = editBudgetState.isCatalogManaged ? 'Catalogo' : 'Personalizzato';
+        metaEl.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-foreground truncate">${escapeHtml(editBudgetState.displayName)}</span>
+            <span class="rounded-4xl px-2 py-0.5 text-[10px] font-mono shrink-0 ${badgeCls}">${badgeText}</span>
+          </div>
+          <div class="text-[11px] font-mono text-muted-foreground truncate">${escapeHtml(editBudgetState.providerLabel)} · ${escapeHtml(editBudgetState.modelId)}</div>
+        `;
+      }
+
+      const compareEl = document.getElementById('edit-budget-compare');
+      if (compareEl) {
+        const curHtml = editBudgetState.currentBudget
+          ? `<span class="font-mono text-foreground">${escapeHtml(editBudgetState.currentBudget)}</span>`
+          : '<span class="text-muted-foreground">Nessuno</span>';
+        const ovPill = editBudgetState.isOverridden
+          ? ' <span class="rounded-4xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 text-[9px] font-mono">override locale</span>'
+          : '';
+        let html = `<div>Valore attuale: ${curHtml}${ovPill}</div>`;
+        if (editBudgetState.isCatalogManaged && editBudgetState.hasCatalogDefault) {
+          const catHtml = editBudgetState.catalogDefault
+            ? `<span class="font-mono text-foreground">${escapeHtml(editBudgetState.catalogDefault)}</span>`
+            : '<span class="text-muted-foreground">Nessuno (vuoto)</span>';
+          html += `<div>Valore catalogo originale: ${catHtml}</div>`;
+        }
+        compareEl.innerHTML = html;
+      }
+
+      const input = document.getElementById('edit-budget-input');
+      if (input) input.value = editBudgetState.currentBudget;
+
+      const resetBtn = document.getElementById('edit-budget-reset-btn');
+      if (resetBtn) {
+        const showReset = editBudgetState.isCatalogManaged && editBudgetState.isOverridden && editBudgetState.hasCatalogDefault;
+        resetBtn.classList.toggle('hidden', !showReset);
+        resetBtn.disabled = !adminStatus.connected;
+        resetBtn.innerText = 'Ripristina catalogo';
+      }
+
+      const navyWarn = document.getElementById('edit-budget-navy-warn');
+      if (navyWarn) {
+        const isNavyMult = editBudgetState.platform === 'navy'
+          && /(?:^|[\u00b7(\s])(\d+(?:\.\d+)?)x\b/i.test(editBudgetState.currentBudget);
+        navyWarn.classList.toggle('hidden', !isNavyMult);
+      }
+
+      showEditBudgetError('');
+      updateMonthlyBudgetPreview();
+      openModal('edit-monthly-budget-modal');
+      if (input) setTimeout(() => { input.focus(); input.select(); }, 20);
+    }
+
+    function applyMonthlyBudgetPreset(val) {
+      const input = document.getElementById('edit-budget-input');
+      if (!input) return;
+      input.value = val;
+      showEditBudgetError('');
+      updateMonthlyBudgetPreview();
+      input.focus();
+    }
+
+    function updateMonthlyBudgetPreview() {
+      const previewEl = document.getElementById('edit-budget-preview');
+      const input = document.getElementById('edit-budget-input');
+      if (!previewEl || !input || !editBudgetState) return;
+      const trimmed = input.value.trim();
+      if (trimmed === '') {
+        previewEl.className = 'rounded-xl border bg-muted/20 dark:bg-background/30 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground';
+        previewEl.innerHTML = 'Nessun tetto mensile: il router imposta <span class="font-mono text-foreground">monthlyHeadroom = 1,0</span> (contano solo RPM/RPD/TPM/TPD).';
+        return;
+      }
+      const lower = trimmed.toLowerCase();
+      if (lower.includes('unlimited') || trimmed.includes('∞')) {
+        previewEl.className = 'rounded-xl border bg-muted/20 dark:bg-background/30 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground';
+        previewEl.innerHTML = 'Nessun tetto mensile nel router (<span class="font-mono text-foreground">monthlyHeadroom = 1,0</span>); priorità massima nel preset Budget se TPD è vuoto.';
+        return;
+      }
+
+      const normCheck = normalizeDigitsBudgetClient(trimmed);
+      let effectiveLabel = trimmed;
+      let normNote = '';
+      if (normCheck?.invalid) {
+        previewEl.className = 'rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-[11px] leading-relaxed text-destructive';
+        previewEl.textContent = 'Inserisci un numero positivo oppure lascia il campo vuoto per rimuovere il tetto mensile.';
+        return;
+      }
+      if (normCheck?.value) {
+        effectiveLabel = normCheck.value;
+        normNote = `<div class="text-foreground mb-1">Verrà normalizzato in <span class="font-mono font-semibold">${escapeHtml(effectiveLabel)}</span></div>`;
+      }
+
+      const { tokens, perDay } = parseMonthlyBudgetClient(effectiveLabel);
+      if (tokens > 0) {
+        const monthlyBase = perDay ? tokens * 30 : tokens;
+        const keys = Math.max(1, editBudgetState.activeKeys);
+        const totalBudget = monthlyBase * keys;
+        const rampThreshold = totalBudget * 0.8;
+        const keyTxt = keys === 1 ? '1 chiave' : `${keys} chiavi`;
+        previewEl.className = 'rounded-xl border bg-muted/20 dark:bg-background/30 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground';
+        previewEl.innerHTML = `${normNote}<div><span class="font-mono text-foreground">${escapeHtml(effectiveLabel)}</span> × ${keyTxt} → <span class="font-mono text-foreground">${fmtCompactTokensClient(totalBudget)} tok/mese</span>${perDay ? ' (scalato ×30 giorni)' : ''}</div><div>La penalizzazione headroom parte all'80%: <span class="font-mono text-foreground">${fmtCompactTokensClient(rampThreshold)} tok</span>.</div>`;
+        return;
+      }
+
+      previewEl.className = 'rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-400';
+      previewEl.textContent = 'Etichetta non numerica: il router di FreeLLMAPI la tratta come nessun limite mensile (headroom = 1,0).';
+    }
+
+    async function submitEditMonthlyBudget(event) {
+      if (event) event.preventDefault();
+      if (!editBudgetState) return;
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      const input = document.getElementById('edit-budget-input');
+      const submitBtn = document.getElementById('edit-budget-submit-btn');
+      const rawTrimmed = String(input?.value ?? '').trim();
+
+      if (rawTrimmed.length > 80) {
+        return showEditBudgetError('Il valore non può superare 80 caratteri.');
+      }
+      if (/[\x00-\x1f\x7f]/.test(rawTrimmed)) {
+        return showEditBudgetError('Il valore contiene caratteri non validi.');
+      }
+      const normCheck = normalizeDigitsBudgetClient(rawTrimmed);
+      if (normCheck?.invalid) {
+        return showEditBudgetError('Inserisci un valore numerico maggiore di 0 oppure lascia vuoto.');
+      }
+      const valueToSend = normCheck?.value || rawTrimmed;
+      showEditBudgetError('');
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.innerText = 'Salvataggio…'; }
+      try {
+        const res = await fetch(`/api/admin/models/${editBudgetState.modelDbId}`, {
+          method: 'PATCH',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ monthlyTokenBudget: valueToSend }),
+        });
+        if (res.status === 401) return handleLogout();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (data.adminSessionExpired) adminStatus.connected = false;
+          showEditBudgetError(data.error || 'Impossibile salvare il budget mensile');
+          return;
+        }
+        const savedLabel = valueToSend || 'Nessuno';
+        const displayName = editBudgetState.displayName;
+        closeModal('edit-monthly-budget-modal');
+        showConsoleToast(`Budget mensile aggiornato a "${savedLabel}" per ${displayName}`, 'ok');
+        await fetchLimits();
+        await fetchData(true);
+      } catch (err) {
+        showEditBudgetError('Errore di rete: ' + err.message);
+      } finally {
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = 'Salva'; }
+      }
+    }
+
+    async function resetMonthlyBudgetOnly(btn) {
+      if (!editBudgetState || !editBudgetState.hasCatalogDefault) return;
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      const targetVal = String(editBudgetState.catalogDefault ?? '');
+      const displayName = editBudgetState.displayName;
+      showEditBudgetError('');
+      if (btn) { btn.disabled = true; btn.innerText = '…'; }
+      try {
+        const res = await fetch(`/api/admin/models/${editBudgetState.modelDbId}`, {
+          method: 'PATCH',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ monthlyTokenBudget: targetVal }),
+        });
+        if (res.status === 401) return handleLogout();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (data.adminSessionExpired) adminStatus.connected = false;
+          showEditBudgetError(data.error || 'Impossibile ripristinare il valore del catalogo');
+          return;
+        }
+        closeModal('edit-monthly-budget-modal');
+        showConsoleToast(`Budget mensile ripristinato al catalogo per ${displayName}`, 'ok');
+        await fetchLimits();
+        await fetchData(true);
+      } catch (err) {
+        showEditBudgetError('Errore di rete: ' + err.message);
+      } finally {
+        if (btn) { btn.disabled = !adminStatus.connected; btn.innerText = 'Ripristina catalogo'; }
+      }
+    }
+
+    async function resetModelOverrides(modelDbId, providerKeyOrPlatform, btn) {
+      if (!adminStatus.connected) return showConsoleToast(adminDisabledReason(), 'warn');
+      const prov = lastLimitsPayload?.providers?.find(
+        (p) => p.providerKey === providerKeyOrPlatform || p.platform === providerKeyOrPlatform,
+      );
       const model = prov?.models?.find((m) => m.modelDbId === modelDbId);
       if (!model || !model.resettableFields?.length) return;
       const patch = {};
       for (const f of model.resettableFields) {
         if (f === 'supportsTools' || f === 'supportsVision') {
           patch[f] = Boolean(model.catalogDefaults[f]);
+        } else if (f === 'monthlyTokenBudget') {
+          patch[f] = String(model.catalogDefaults[f] ?? '');
         } else {
           patch[f] = model.catalogDefaults[f];
         }

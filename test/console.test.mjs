@@ -113,6 +113,14 @@ assert.ok(
   html.includes('+ Aggiungi URL') && html.includes('addLimitsUrlRow('),
   'Expected + Aggiungi URL button and addLimitsUrlRow helper in public/index.html',
 );
+assert.ok(
+  html.includes('id="edit-monthly-budget-modal"')
+    && html.includes('openEditMonthlyBudgetModal(')
+    && html.includes('resetMonthlyBudgetOnly(')
+    && html.includes('Budget Mensile'),
+  'Expected edit-monthly-budget-modal, handlers, and Budget Mensile header in public/index.html',
+);
+
 const accordionRowIdx = html.indexOf('onclick="toggleLimitsProvider(');
 assert.ok(accordionRowIdx !== -1, 'Expected toggleLimitsProvider accordion button in public/index.html');
 const accordionBtnEndIdx = html.indexOf('</button>', accordionRowIdx);
@@ -634,24 +642,54 @@ try {
     srv.sanitizeModelPatchPayload({ rpmLimit: 10, rpdLimit: 100, tpmLimit: null, contextWindow: 1048576, supportsTools: true, supportsVision: false }).patch,
     { rpmLimit: 10, rpdLimit: 100, tpmLimit: null, contextWindow: 1048576, supportsTools: true, supportsVision: false },
   );
+  assert.deepEqual(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: '~30M' }), { patch: { monthlyTokenBudget: '~30M' } });
+  assert.deepEqual(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: '500K/day' }), { patch: { monthlyTokenBudget: '500K/day' } });
+  assert.deepEqual(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: '' }), { patch: { monthlyTokenBudget: '' } });
+  assert.deepEqual(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: 'unlimited' }), { patch: { monthlyTokenBudget: 'unlimited' } });
+  assert.deepEqual(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: ' ~3M ' }), { patch: { monthlyTokenBudget: '~3M' } });
+  assert.deepEqual(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: '30000000' }), { patch: { monthlyTokenBudget: '30M' } });
+  assert.deepEqual(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: '500000' }), { patch: { monthlyTokenBudget: '500K' } });
+  assert.ok(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: null }).error, 'null monthlyTokenBudget must be rejected');
+  assert.ok(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: 30000000 }).error, 'numeric monthlyTokenBudget must be rejected');
+  assert.ok(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: '0' }).error, '"0" monthlyTokenBudget must be rejected');
+  assert.ok(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: 'x'.repeat(81) }).error, 'monthlyTokenBudget >80 chars must be rejected');
+  assert.ok(srv.sanitizeModelPatchPayload({ monthlyTokenBudget: '~3M\n' + 'bad' }).error, 'control chars in monthlyTokenBudget must be rejected');
   assert.ok(srv.sanitizeModelPatchPayload({ rpmLimit: -5 }).error);
   assert.ok(srv.sanitizeModelPatchPayload({ intelligenceRank: 1 }).error);
   const invDb = new DatabaseSync(':memory:');
   invDb.exec(`
     CREATE TABLE api_keys (id INTEGER PRIMARY KEY, platform TEXT, enabled INTEGER);
-    CREATE TABLE models (id INTEGER PRIMARY KEY, platform TEXT, model_id TEXT, display_name TEXT, size_label TEXT, monthly_token_budget TEXT, rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER, context_window INTEGER, supports_tools INTEGER, supports_vision INTEGER, enabled INTEGER);
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE models (id INTEGER PRIMARY KEY, platform TEXT, model_id TEXT, display_name TEXT, size_label TEXT, monthly_token_budget TEXT, rpm_limit INTEGER, rpd_limit INTEGER, tpm_limit INTEGER, tpd_limit INTEGER, context_window INTEGER, supports_tools INTEGER, supports_vision INTEGER, source TEXT DEFAULT 'catalog', key_id INTEGER, enabled INTEGER);
     CREATE TABLE model_overrides (platform TEXT NOT NULL, model_id TEXT NOT NULL, overrides_json TEXT NOT NULL, PRIMARY KEY (platform, model_id));
     INSERT INTO api_keys VALUES (1, 'google', 1);
-    INSERT INTO models VALUES (10, 'google', 'gemini-3.1-flash-lite', 'Gemini 3.1 Flash-Lite', 'Large', 'Free tier dev note', 15, 500, 250000, NULL, 1048576, 1, 1, 1);
-    INSERT INTO model_overrides VALUES ('google', 'gemini-3.1-flash-lite', '{"rpdLimit":500,"catalogDefaults":{"rpdLimit":1000}}');
+    INSERT INTO settings VALUES ('catalog_applied_json', '{"models":[{"platform":"google","modelId":"gemini-3-legacy-ov","monthlyTokenBudget":"~3M","rpdLimit":20}]}');
+    INSERT INTO models VALUES (10, 'google', 'gemini-3.1-flash-lite', 'Gemini 3.1 Flash-Lite', 'Large', 'Free tier dev note', 15, 500, 250000, NULL, 1048576, 1, 1, 'catalog', NULL, 1);
+    INSERT INTO models VALUES (11, 'google', 'gemini-3-legacy-ov', 'Gemini 3 Legacy OV', 'Large', '~50M', 10, 20, 250000, NULL, 1048576, 1, 1, 'catalog', NULL, 1);
+    INSERT INTO models VALUES (12, 'google', 'my-user-model', 'My User Model', 'Small', '~10M', 10, 100, NULL, NULL, 128000, 1, 0, 'user', NULL, 1);
+    INSERT INTO models VALUES (13, 'custom', 'my-custom-model', 'My Custom Model', 'Small', '~20M', 10, 100, NULL, NULL, 128000, 1, 0, 'catalog', 99, 1);
+    INSERT INTO model_overrides VALUES ('google', 'gemini-3.1-flash-lite', '{"rpdLimit":500,"monthlyTokenBudget":"~30M","catalogDefaults":{"rpdLimit":1000,"monthlyTokenBudget":"~3M"}}');
+    INSERT INTO model_overrides VALUES ('google', 'gemini-3-legacy-ov', '{"monthlyTokenBudget":"~50M"}');
   `);
   const inv = srv.computeLimitsInventory(invDb, { google: { url: 'https://ai.google.dev/gemini-api/docs/rate-limits.md', updatedAt: '2026-12-28T00:00:00Z' } });
-  assert.equal(inv.providers.length, 1);
-  assert.equal(inv.providers[0].overrideCount, 1);
-  assert.equal(inv.providers[0].savedUrl, 'https://ai.google.dev/gemini-api/docs/rate-limits.md');
-  assert.equal(inv.providers[0].models[0].monthlyTokenBudget, 'Free tier dev note');
-  assert.deepEqual(inv.providers[0].models[0].resettableFields, ['rpdLimit']);
-  assert.equal(inv.providers[0].models[0].catalogDefaults.rpdLimit, 1000);
+  const googleInv = inv.providers.find((p) => p.platform === 'google');
+  assert.ok(googleInv);
+  assert.equal(googleInv.overrideCount, 2);
+  assert.equal(googleInv.savedUrl, 'https://ai.google.dev/gemini-api/docs/rate-limits.md');
+  const liteModel = googleInv.models.find((m) => m.modelId === 'gemini-3.1-flash-lite');
+  assert.equal(liteModel.monthlyTokenBudget, 'Free tier dev note');
+  assert.equal(liteModel.isCatalogManaged, true);
+  assert.deepEqual(liteModel.resettableFields, ['rpdLimit', 'monthlyTokenBudget']);
+  assert.equal(liteModel.catalogDefaults.rpdLimit, 1000);
+  assert.equal(liteModel.catalogDefaults.monthlyTokenBudget, '~3M');
+  const legacyOvModel = googleInv.models.find((m) => m.modelId === 'gemini-3-legacy-ov');
+  assert.equal(legacyOvModel.isCatalogManaged, true);
+  assert.deepEqual(legacyOvModel.resettableFields, ['monthlyTokenBudget']);
+  assert.equal(legacyOvModel.catalogDefaults.monthlyTokenBudget, '~3M', 'Must fall back to catalog_applied_json when catalogDefaults is absent');
+  const userModel = googleInv.models.find((m) => m.modelId === 'my-user-model');
+  assert.equal(userModel.isCatalogManaged, false);
+  const customProvInv = inv.providers.find((p) => p.platform === 'custom' || p.isCustom);
+  assert.equal(customProvInv.models[0].isCatalogManaged, false);
   invDb.close();
   console.log('[OK] Sync Limiti inventory, override defaults/reset metadata, and patch sanitizer verified');
 
@@ -1241,6 +1279,22 @@ try {
       body: JSON.stringify({ rpmLimit: 10, rpdLimit: 100, supportsTools: true }),
     });
     assert.equal(patchLimitsRes.status, 200);
+
+    const patchBudgetEmptyRes = await fetch(`${base}/api/admin/models/1`, {
+      method: 'PATCH',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ monthlyTokenBudget: '' }),
+    });
+    assert.equal(patchBudgetEmptyRes.status, 200);
+    assert.deepEqual((await patchBudgetEmptyRes.json()).body, { monthlyTokenBudget: '' });
+
+    const patchBudgetNormRes = await fetch(`${base}/api/admin/models/1`, {
+      method: 'PATCH',
+      headers: { ...hdr, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ monthlyTokenBudget: '30000000' }),
+    });
+    assert.equal(patchBudgetNormRes.status, 200);
+    assert.deepEqual((await patchBudgetNormRes.json()).body, { monthlyTokenBudget: '30M' });
 
     await fetch(`${base}/api/auth/logout`, { method: 'POST', headers: hdr });
     await new Promise((r) => setTimeout(r, 100));

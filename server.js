@@ -1061,6 +1061,7 @@ async function assertSafeExternalUrl(rawUrl) {
 const EDITABLE_LIMIT_FIELDS = new Set([
   'rpmLimit', 'rpdLimit', 'tpmLimit', 'tpdLimit', 'contextWindow', 'supportsTools', 'supportsVision',
 ]);
+const RESETTABLE_LIMIT_FIELDS = new Set([...EDITABLE_LIMIT_FIELDS, 'monthlyTokenBudget']);
 
 function resolveFreeLlmEncryptionKey(envObj = process.env, dbPath = DB_PATH) {
   const isHex64 = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/i.test(v.trim());
@@ -1119,6 +1120,32 @@ function decryptStoredApiKey(row, keyHex) {
   }
 }
 
+function normalizeMonthlyBudgetPatchValue(rawValue) {
+  if (typeof rawValue !== 'string') {
+    return { error: 'Campo `monthlyTokenBudget` deve essere una stringa (usa "" per rimuovere il tetto mensile)' };
+  }
+  const trimmed = rawValue.trim();
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    return { error: 'Campo `monthlyTokenBudget` contiene caratteri non validi' };
+  }
+  if (trimmed.length > 80) {
+    return { error: 'Campo `monthlyTokenBudget` non può superare 80 caratteri' };
+  }
+  if (trimmed === '') {
+    return { value: '' };
+  }
+  if (/^\d[\d,_ ]*$/.test(trimmed)) {
+    const n = Number(trimmed.replace(/[,_ ]/g, ''));
+    if (!Number.isFinite(n) || n <= 0) {
+      return { error: 'Campo `monthlyTokenBudget` deve essere maggiore di 0 oppure vuoto' };
+    }
+    const short = (x) => String(parseFloat(x.toFixed(3)));
+    const normalized = n >= 1_000_000 ? `${short(n / 1_000_000)}M` : `${short(n / 1_000)}K`;
+    return { value: normalized };
+  }
+  return { value: trimmed };
+}
+
 function sanitizeModelPatchPayload(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { error: 'Payload non valido' };
@@ -1147,6 +1174,11 @@ function sanitizeModelPatchPayload(raw) {
     if (!Object.prototype.hasOwnProperty.call(raw, field)) continue;
     if (typeof raw[field] !== 'boolean') return { error: `Campo \`${field}\` deve essere boolean` };
     patch[field] = raw[field];
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'monthlyTokenBudget')) {
+    const normalized = normalizeMonthlyBudgetPatchValue(raw.monthlyTokenBudget);
+    if (normalized.error) return { error: normalized.error };
+    patch.monthlyTokenBudget = normalized.value;
   }
   if (Object.keys(patch).length === 0) {
     return { error: 'Nessun campo valido da aggiornare' };
@@ -1347,6 +1379,32 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
     }
   } catch {}
 
+  const cachedCatalogByKey = new Map();
+  try {
+    const settingsCols = getTableColumns(db, 'settings');
+    if (settingsCols.has('key') && settingsCols.has('value')) {
+      const catRow = db.prepare("SELECT value FROM settings WHERE key = 'catalog_applied_json'").get();
+      if (catRow?.value) {
+        const parsedCat = JSON.parse(String(catRow.value));
+        if (parsedCat && Array.isArray(parsedCat.models)) {
+          for (const cm of parsedCat.models) {
+            if (!cm || !cm.platform || !cm.modelId) continue;
+            cachedCatalogByKey.set(`${cm.platform}\0${cm.modelId}`, {
+              rpmLimit: cm.rpmLimit ?? null,
+              rpdLimit: cm.rpdLimit ?? null,
+              tpmLimit: cm.tpmLimit ?? null,
+              tpdLimit: cm.tpdLimit ?? null,
+              contextWindow: cm.contextWindow ?? null,
+              supportsTools: cm.supportsTools !== undefined ? Boolean(cm.supportsTools) : undefined,
+              supportsVision: cm.supportsVision !== undefined ? Boolean(cm.supportsVision) : undefined,
+              monthlyTokenBudget: cm.monthlyTokenBudget != null ? String(cm.monthlyTokenBudget) : '',
+            });
+          }
+        }
+      }
+    }
+  } catch {}
+
   const selDisplay = modelCols.has('display_name') ? 'display_name' : 'model_id AS display_name';
   const selBudget = modelCols.has('monthly_token_budget') ? 'monthly_token_budget' : "'' AS monthly_token_budget";
   const selSize = modelCols.has('size_label') ? "COALESCE(size_label, '') AS size_label" : "'' AS size_label";
@@ -1484,9 +1542,26 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
     const inChain = hasChainTable ? inChainModelDbIds.has(modelDbId) : true;
     const rawOv = overrideByKey.get(`${rawPlatform}\0${modelId}`) ?? r.overrides_json;
     const { overrideFields, catalogDefaults } = parseOverrideDetails(rawOv);
-    const resettableFields = overrideFields.filter(
-      (f) => EDITABLE_LIMIT_FIELDS.has(f) && Object.prototype.hasOwnProperty.call(catalogDefaults, f),
-    );
+    const sourceStr = String(r.source || 'catalog');
+    const isCatalogManaged = sourceStr !== 'user' && rawPlatform !== 'custom' && r.key_id == null;
+    const mergedCatalogDefaults = { ...catalogDefaults };
+    if (isCatalogManaged) {
+      const cached = cachedCatalogByKey.get(`${rawPlatform}\0${modelId}`);
+      if (cached) {
+        for (const f of overrideFields) {
+          if (
+            RESETTABLE_LIMIT_FIELDS.has(f)
+            && !Object.prototype.hasOwnProperty.call(mergedCatalogDefaults, f)
+            && cached[f] !== undefined
+          ) {
+            mergedCatalogDefaults[f] = cached[f];
+          }
+        }
+      }
+    }
+    const resettableFields = isCatalogManaged
+      ? overrideFields.filter((f) => RESETTABLE_LIMIT_FIELDS.has(f) && Object.prototype.hasOwnProperty.call(mergedCatalogDefaults, f))
+      : [];
     const modelItem = {
       modelDbId,
       platform: rawPlatform,
@@ -1498,7 +1573,8 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       displayName: String(r.display_name || modelId),
       sizeLabel: String(r.size_label || ''),
       monthlyTokenBudget: String(r.monthly_token_budget || ''),
-      source: String(r.source || 'catalog'),
+      source: sourceStr,
+      isCatalogManaged,
       rpmLimit: r.rpm_limit != null ? Number(r.rpm_limit) : null,
       rpdLimit: r.rpd_limit != null ? Number(r.rpd_limit) : null,
       tpmLimit: r.tpm_limit != null ? Number(r.tpm_limit) : null,
@@ -1509,7 +1585,7 @@ export function computeLimitsInventory(db, sourcesMap = getProviderSources()) {
       inChain,
       isRetired,
       overrideFields,
-      catalogDefaults,
+      catalogDefaults: mergedCatalogDefaults,
       resettableFields,
     };
     if (!byProviderKey.has(providerKey)) byProviderKey.set(providerKey, []);
@@ -6820,6 +6896,7 @@ export {
   inferModelMaker,
   buildBenchmarksSnapshot,
   matchModelsWithBenchmarks,
+  normalizeMonthlyBudgetPatchValue,
   sanitizeModelPatchPayload,
   sanitizeCreateModelPayload,
   resolveFreeLlmEncryptionKey,
